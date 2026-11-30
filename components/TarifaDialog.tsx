@@ -58,6 +58,9 @@ export interface PrecioAEditar {
   sugerido: number | null
   /** Fecha del servicio que originó el pedido (para «solo desde esta fecha») */
   fechaServicio?: string | null
+  /** Destino exacto (Almacén de Destino de Odoo); null = todo el distrito */
+  almacenId?: number | null
+  almacen?: string | null
 }
 
 type Alcance = 'todos' | 'desde'
@@ -80,6 +83,7 @@ export function TarifaDialog({ editar, onClose, onCambio }: Props) {
   const [alcance, setAlcance] = useState<Alcance>('todos')
   const [desde, setDesde] = useState(hoyLima())
   const [nota, setNota] = useState('')
+  const [soloAlmacen, setSoloAlmacen] = useState(true)
   const [enviando, setEnviando] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -100,6 +104,7 @@ export function TarifaDialog({ editar, onClose, onCambio }: Props) {
     setAlcance(vig || yaTenia ? 'desde' : 'todos')
     setDesde(vig ?? (editar.excel !== null && !editar.actual ? hoyLima() : editar.fechaServicio ?? hoyLima()))
     setNota(editar.actual?.notas ?? '')
+    setSoloAlmacen(true)
   }, [editar])
 
   const vigenteDesde = alcance === 'desde' ? desde || null : null
@@ -123,6 +128,7 @@ export function TarifaDialog({ editar, onClose, onCambio }: Props) {
         for (const k of validos) {
           const r = await llamar('/api/pruebas/tarifas-distrito', 'POST', {
             zona: nueva ? zona : p!.zona, distrito: destino, producto: k, monto: leerMonto(montos[k]), vigenteDesde, notas: nota.trim() || null,
+            ...(p?.almacenId && soloAlmacen ? { almacenId: p.almacenId, almacenNombre: p.almacen } : {}),
           })
           guardadas.push(r.tarifa!)
         }
@@ -161,7 +167,7 @@ export function TarifaDialog({ editar, onClose, onCambio }: Props) {
           <DialogDescription>
             {nueva
               ? 'Destino que todavía no tiene precio. Llena solo los tipos de servicio que apliquen.'
-              : p && <>{p.distrito} · {p.zona} · {PRODUCTO_CORTO[p.producto]}</>}
+              : p && <>{p.almacen && (p.actual?.almacenId || (p.almacenId && !p.actual)) ? `${p.almacen} · ` : ''}{p.distrito} · {p.zona} · {PRODUCTO_CORTO[p.producto]}</>}
           </DialogDescription>
         </DialogHeader>
 
@@ -189,6 +195,20 @@ export function TarifaDialog({ editar, onClose, onCambio }: Props) {
                 <p>Sugerido: <span className="font-semibold text-foreground">{soles(p.sugerido)}</span>, lo que pagan los otros distritos de la {p.zona}.</p>
               )}
             </div>
+          )}
+
+          {p?.almacenId && !p.actual && p.excel === null && (
+            <fieldset className="space-y-1.5">
+              <legend className="mb-1 text-xs font-medium text-muted-foreground">¿Para qué destino es este precio?</legend>
+              <label className="flex items-start gap-2">
+                <input type="radio" name="destino" className="mt-1" checked={soloAlmacen} onChange={() => setSoloAlmacen(true)} />
+                <span>Solo para <strong>{p.almacen}</strong></span>
+              </label>
+              <label className="flex items-start gap-2">
+                <input type="radio" name="destino" className="mt-1" checked={!soloAlmacen} onChange={() => setSoloAlmacen(false)} />
+                <span>Para cualquier destino en <strong>{p.distrito}</strong></span>
+              </label>
+            </fieldset>
           )}
 
           <div className="space-y-2">
@@ -250,11 +270,12 @@ export function TarifaDialog({ editar, onClose, onCambio }: Props) {
 /** Arma el precio a editar de un destino: tarifa guardada en Paybox, precio del Excel y sugerido de la zona */
 export function precioAEditar(
   zona: string, distrito: string, producto: Producto, aprobadas: TarifaAprobada[], fechaServicio?: string | null,
+  almacenId: number | null = null, almacen: string | null = null,
 ): PrecioAEditar {
   const clave = claveAprobacion(zona, distrito, producto)
-  const actual = aprobadas.find(a => claveAprobacion(a.zona, a.distrito, a.producto) === clave) ?? null
+  const actual = aprobadas.find(a => claveAprobacion(a.zona, a.distrito, a.producto) === clave && (a.almacenId || null) === (almacenId || null)) ?? null
   const d = normalizar(distrito)
   const excel = REGLAS_ORDINARIAS.find(r => r.zona === zona && productoDe(r) === producto && [r.distrito, ...r.alias].some(n => normalizar(n) === d))
   const deZona = Array.from(new Set(REGLAS_ORDINARIAS.filter(r => r.zona === zona && productoDe(r) === producto).map(r => r.monto)))
-  return { zona, distrito, producto, actual, excel: excel?.monto ?? null, sugerido: deZona.length === 1 ? deZona[0] : null, fechaServicio }
+  return { zona, distrito, producto, actual, excel: excel?.monto ?? null, sugerido: deZona.length === 1 ? deZona[0] : null, fechaServicio, almacenId, almacen }
 }

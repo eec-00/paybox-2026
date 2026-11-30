@@ -42,7 +42,7 @@ export function BotonPonerPrecio({ p, onPonerPrecio }: { p: PropuestaTarifa; onP
       onClick={e => { e.stopPropagation(); onPonerPrecio(p) }}
     >
       <Tag className="h-3.5 w-3.5" />
-      Poner precio a {p.distrito}{p.monto !== null ? ` (sugerido ${soles(p.monto)})` : ''}
+      Poner precio a {p.almacen ?? p.distrito}{p.monto !== null ? ` (sugerido ${soles(p.monto)})` : ''}
     </Button>
   )
 }
@@ -154,7 +154,7 @@ export function MotorZonasPanel({ servicios, devoluciones, aprobadas, onAprobada
   const [abierto, setAbierto] = useState(true)
   const [verSemana, setVerSemana] = useState(false)
   const [editar, setEditar] = useState<PrecioAEditar | null>(null)
-  const ponerPrecio = (p: PropuestaTarifa) => setEditar(precioAEditar(p.zona, p.distrito, p.producto, aprobadas, p.fecha))
+  const ponerPrecio = (p: PropuestaTarifa) => setEditar(precioAEditar(p.zona, p.distrito, p.producto, aprobadas, p.fecha, p.almacenId, p.almacen))
   const onCambio = (guardadas: TarifaAprobada[], quitadas: string[]) =>
     onAprobadas([...aprobadas.filter(t => !quitadas.includes(t.id) && !guardadas.some(g => g.id === t.id)), ...guardadas])
 

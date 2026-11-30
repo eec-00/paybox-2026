@@ -1,7 +1,9 @@
 import type { TarifaAprobada } from './pagosConductores'
 
 /** Columnas que se leen de public.pruebas_tarifas_distrito */
-export const COLUMNAS_TARIFA = 'id, zona, distrito, producto, monto, aprobado_por_nombre, created_at, vigente_desde, notas, actualizado_por_nombre, updated_at'
+export const COLUMNAS_TARIFA = 'id, zona, distrito, producto, monto, aprobado_por_nombre, created_at, vigente_desde, notas, actualizado_por_nombre, updated_at, almacen_id, almacen_nombre'
+/** Columnas de antes de la migración 20261130000002 (sin almacén) */
+const COLUMNAS_TARIFA_SIN_ALMACEN = 'id, zona, distrito, producto, monto, aprobado_por_nombre, created_at, vigente_desde, notas, actualizado_por_nombre, updated_at'
 /** Columnas de antes de la migración 20261130000001 (por si aún no se aplicó) */
 export const COLUMNAS_TARIFA_BASE = 'id, zona, distrito, producto, monto, aprobado_por_nombre, created_at'
 
@@ -23,6 +25,8 @@ export interface FilaTarifaDistrito {
   notas?: string | null
   actualizado_por_nombre?: string | null
   updated_at?: string | null
+  almacen_id?: number | null
+  almacen_nombre?: string | null
 }
 
 export function aTarifa(f: FilaTarifaDistrito): TarifaAprobada {
@@ -31,6 +35,7 @@ export function aTarifa(f: FilaTarifaDistrito): TarifaAprobada {
     aprobadoPor: f.aprobado_por_nombre, aprobadoAt: f.created_at,
     vigenteDesde: f.vigente_desde ?? null, notas: f.notas ?? null,
     actualizadoPor: f.actualizado_por_nombre ?? null, actualizadoAt: f.updated_at ?? null,
+    almacenId: f.almacen_id || null, almacen: f.almacen_nombre ?? null,
   }
 }
 
@@ -48,6 +53,7 @@ interface ClienteLectura {
 /** Lee las tarifas configuradas; si la migración nueva aún no está aplicada, cae a las columnas base */
 export async function leerTarifas(admin: ClienteLectura): Promise<TarifaAprobada[]> {
   let { data, error } = await admin.from('pruebas_tarifas_distrito').select(COLUMNAS_TARIFA)
+  if (error) ({ data, error } = await admin.from('pruebas_tarifas_distrito').select(COLUMNAS_TARIFA_SIN_ALMACEN))
   if (error) ({ data, error } = await admin.from('pruebas_tarifas_distrito').select(COLUMNAS_TARIFA_BASE))
   if (error) {
     console.error('pruebas_tarifas_distrito:', error.message)

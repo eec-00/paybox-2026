@@ -138,6 +138,9 @@ export interface TarifaAprobada {
   monto: number
   aprobadoPor: string | null
   aprobadoAt: string
+  /** Destino exacto (Almacén de Destino de Odoo); null/0 = todo el distrito */
+  almacenId?: number | null
+  almacen?: string | null
   /** Desde qué fecha de servicio aplica (YYYY-MM-DD); null o ausente = siempre */
   vigenteDesde?: string | null
   notas?: string | null

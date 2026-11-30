@@ -66,7 +66,7 @@ export async function GET() {
   }
 }
 
-/** POST { zona, distrito, producto, monto?, vigenteDesde?, notas? } */
+/** POST { zona, distrito, producto, almacenId?, almacenNombre?, monto?, vigenteDesde?, notas? } */
 export async function POST(req: NextRequest) {
   try {
     const u = await usuarioActual()
@@ -78,6 +78,9 @@ export async function POST(req: NextRequest) {
     const producto = body?.producto as TarifaAprobada['producto']
     const vigenteDesde = leerVigencia(body?.vigenteDesde)
     const notas = leerNotas(body?.notas)
+    // Destino exacto (Almacén de Destino de Odoo); sin él, la tarifa es de todo el distrito
+    const almacenId = Number.isInteger(body?.almacenId) && (body!.almacenId as number) > 0 ? body!.almacenId as number : 0
+    const almacenNombre = almacenId && typeof body?.almacenNombre === 'string' ? body.almacenNombre.trim().slice(0, 200) || null : null
     if (!(ZONAS_TARIFA as readonly string[]).includes(zona) || !distrito || !PRODUCTOS.includes(producto) || vigenteDesde === false) {
       return NextResponse.json({ error: 'Solicitud inválida' }, { status: 400 })
     }
@@ -96,18 +99,30 @@ export async function POST(req: NextRequest) {
       monto = montoValido(body.monto)
       if (monto === null) return NextResponse.json({ error: 'Importe inválido' }, { status: 400 })
     }
-    if (!u.esAdmin && (monto !== montoZona || enExcel)) return soloAdmin('fijar un importe distinto al de la zona')
+    if (!u.esAdmin && (monto !== montoZona || (enExcel && !almacenId))) return soloAdmin('fijar un importe distinto al de la zona')
+    if (enExcel && almacenId) return NextResponse.json({ error: `«${distrito}» ya tiene precio en el tarifario: se edita para todo el distrito` }, { status: 400 })
 
-    const { data, error } = await createAdminClient()
-      .from('pruebas_tarifas_distrito')
-      .upsert({
-        zona, distrito, distrito_clave: clave, producto, monto,
-        aprobado_por: u.user.id, aprobado_por_nombre: u.nombre,
-        vigente_desde: vigenteDesde ?? null, notas: notas ?? null,
-        actualizado_por: null, actualizado_por_nombre: null, updated_at: null,
-      }, { onConflict: 'zona,distrito_clave,producto' })
+    const fila = {
+      zona, distrito, distrito_clave: clave, producto, monto,
+      aprobado_por: u.user.id, aprobado_por_nombre: u.nombre,
+      vigente_desde: vigenteDesde ?? null, notas: notas ?? null,
+      actualizado_por: null, actualizado_por_nombre: null, updated_at: null,
+    }
+    const tabla = () => createAdminClient().from('pruebas_tarifas_distrito')
+    let { data, error } = await tabla()
+      .upsert({ ...fila, almacen_id: almacenId, almacen_nombre: almacenNombre }, { onConflict: 'zona,distrito_clave,producto,almacen_id' })
       .select(COLUMNAS_TARIFA)
       .single()
+    // Sin la migración 20261130000002 (columna almacen_id): tarifa de todo el distrito, como antes
+    if (error && !almacenId && (error.code === '42703' || error.code === '42P10' || /almacen/.test(error.message))) {
+      ({ data, error } = await tabla()
+        .upsert(fila, { onConflict: 'zona,distrito_clave,producto' })
+        .select('id, zona, distrito, producto, monto, aprobado_por_nombre, created_at, vigente_desde, notas, actualizado_por_nombre, updated_at')
+        .single())
+    }
+    if (error?.code === '42703' && almacenId) {
+      return NextResponse.json({ error: 'Falta aplicar la migración 20261130000002 (precio por almacén) en Supabase' }, { status: 500 })
+    }
     if (error) throw error
     return NextResponse.json({ tarifa: aTarifa(data as FilaTarifaDistrito) })
   } catch (err) {
@@ -142,7 +157,7 @@ export async function PATCH(req: NextRequest) {
       .from('pruebas_tarifas_distrito')
       .update(cambios)
       .eq('id', id)
-      .select(COLUMNAS_TARIFA)
+      .select('*')
       .maybeSingle()
     if (error) throw error
     if (!data) return NextResponse.json({ error: 'Tarifa no encontrada' }, { status: 404 })

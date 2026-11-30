@@ -246,7 +246,11 @@ export interface EntradaMotor {
   /** Devolución del vacío (importación); null si no hay tramo de retorno */
   retorno: TramoEntrada | null
   /** Distrito físico económico; null si no hay. `alerta` se muestra cuando la fuente aún está por confirmar */
-  destino: { distrito: string; acreditado: boolean; fuente: string; alerta?: string } | null
+  destino: {
+    distrito: string; acreditado: boolean; fuente: string; alerta?: string
+    /** Almacén de Destino de Odoo (planta o dirección de entrega del cliente): las rutas nuevas se tarifan por él */
+    almacenId?: number | null; almacen?: string | null
+  } | null
   /** Itinerario completo acreditado (rutas especiales); null si no hay */
   itinerario: string | null
   origen: 'odoo' | 'mock'
@@ -289,6 +293,9 @@ export interface PropuestaTarifa {
   base: string[]
   /** Fecha del servicio que originó la propuesta: vigencia sugerida */
   fecha: string | null
+  /** Destino exacto (Almacén de Destino de Odoo) al que se le pone precio; null = todo el distrito */
+  almacenId: number | null
+  almacen: string | null
 }
 
 export interface ResultadoMotor {
@@ -445,24 +452,31 @@ export function productoDeEntrada(e: Pick<EntradaMotor, 'tipoServicio' | 'modali
   return null
 }
 
-/** Tarifa configurada en Paybox para el destino y producto, vigente a la fecha del servicio */
+/**
+ * Tarifa configurada en Paybox para el destino y producto, vigente a la fecha
+ * del servicio. Primero la del destino exacto (Almacén de Destino); si no hay,
+ * la de todo el distrito.
+ */
 export function tarifaConfigurada(
   aprobadas: TarifaAprobada[], zona: string, distrito: string, producto: TarifaAprobada['producto'], fecha: string | null,
+  almacenId: number | null = null,
 ): TarifaAprobada | null {
   const clave = claveAprobacion(zona, distrito, producto)
-  return aprobadas.find(a => claveAprobacion(a.zona, a.distrito, a.producto) === clave
-    && (!a.vigenteDesde || (!!fecha && fecha >= a.vigenteDesde))) ?? null
+  const vigentes = aprobadas.filter(a => claveAprobacion(a.zona, a.distrito, a.producto) === clave
+    && (!a.vigenteDesde || (!!fecha && fecha >= a.vigenteDesde)))
+  return (almacenId ? vigentes.find(a => a.almacenId === almacenId) : undefined)
+    ?? vigentes.find(a => !a.almacenId) ?? null
 }
 
-const idConfigurada = (zona: string, distrito: string, producto: string) =>
-  `${zona === 'Provincia' ? 'PROV' : zona.replace('Zona ', 'Z')}-${claveDistrito(distrito)}-${producto}`
+const idConfigurada = (zona: string, distrito: string, producto: string, almacenId?: number | null) =>
+  `${zona === 'Provincia' ? 'PROV' : zona.replace('Zona ', 'Z')}-${claveDistrito(distrito)}${almacenId ? `-A${almacenId}` : ''}-${producto}`
 
 const fechaCorta = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/')
 
 /** Destino con tarifa configurada en Paybox: se usa ese importe (prima sobre el Excel) */
 function simularConfigurada(c: Corrida, distrito: string, t: TarifaAprobada, excel: Regla | null): ResultadoMotor {
   const e = c.e
-  const id = idConfigurada(e.zona!, distrito, t.producto)
+  const id = idConfigurada(e.zona!, distrito, t.producto, t.almacenId)
   c.candidatos = [id]
   const quien = t.actualizadoPor ?? t.aprobadoPor
   c.paso('B', true, `«${distrito}» con tarifa configurada en Paybox: S/${t.monto}${quien ? ` (${quien})` : ''}${t.vigenteDesde ? ` · vigente desde ${fechaCorta(t.vigenteDesde)}` : ''}`)
@@ -476,12 +490,16 @@ function simularConfigurada(c: Corrida, distrito: string, t: TarifaAprobada, exc
     ? `TARIFA EDITADA EN PAYBOX: reemplaza S/${montoVigente(excel, e.fecha)} del Excel (${excel.id})`
     : e.zona === 'Provincia' ? 'TARIFA DE DESTINO EN PROVINCIA CONFIGURADA EN PAYBOX' : 'TARIFA DE DISTRITO CONFIGURADA EN PAYBOX'
   c.alertas.push(`${origen}${quien ? ` · ${quien}, ${fechaCorta(fecha)}` : ''}${t.notas ? ` · ${t.notas}` : ''}. ${ALERTA_VIGENCIA}`)
-  return c.cerrar([c.linea('principal', e.principal, `Tarifa ${distrito}${excel ? '' : ` (${e.zona === 'Provincia' ? 'destino' : 'zona'})`}`, id, t.monto, 'Tarifa configurada en Paybox · pruebas_tarifas_distrito')])
+  const nombre = t.almacenId && t.almacen ? `${t.almacen} (${distrito})` : `${distrito}${excel ? '' : ` (${e.zona === 'Provincia' ? 'destino' : 'zona'})`}`
+  return c.cerrar([c.linea('principal', e.principal, `Tarifa ${nombre}`, id, t.monto, 'Tarifa configurada en Paybox · pruebas_tarifas_distrito')])
 }
 
 /** Destino sin tarifa: queda en revisión con la propuesta para configurarla */
 function proponer(c: Corrida, distrito: string, producto: TarifaAprobada['producto'], monto: number | null, base: string[], motivo: string): ResultadoMotor {
-  c.propuesta = { zona: c.e.zona!, distrito, producto, monto, base, fecha: c.e.fecha }
+  c.propuesta = {
+    zona: c.e.zona!, distrito, producto, monto, base, fecha: c.e.fecha,
+    almacenId: c.e.destino?.almacenId ?? null, almacen: c.e.destino?.almacen ?? null,
+  }
   if (base.length) c.candidatos = base
   return c.revision([motivo])
 }
@@ -500,7 +518,7 @@ function simularDistritoNuevo(c: Corrida, distrito: string, aprobadas: TarifaApr
     c.paso('B', false, detalle)
     return c.revision([`«${distrito}» no tiene importe propio en el tarifario. ${detalle}`])
   }
-  const config = tarifaConfigurada(aprobadas, e.zona!, distrito, producto, e.fecha)
+  const config = tarifaConfigurada(aprobadas, e.zona!, distrito, producto, e.fecha, e.destino?.almacenId)
   if (config) return simularConfigurada(c, distrito, config, null)
   if (montos.length !== 1) {
     const detalle = deZona.length === 0
@@ -567,7 +585,7 @@ export function simularTarifa(e: EntradaMotor, aprobadas: TarifaAprobada[] = [])
   }
   if (delDistrito.length === 0) {
     const prod = productoDeEntrada(e)
-    const config = prod ? tarifaConfigurada(aprobadas, e.zona!, e.destino.distrito, prod, e.fecha) : null
+    const config = prod ? tarifaConfigurada(aprobadas, e.zona!, e.destino.distrito, prod, e.fecha, e.destino.almacenId) : null
     if (config) {
       c.paso('B', true, `Destino acreditado: ${e.destino.distrito} (${e.destino.fuente})`)
       return simularConfigurada(c, e.destino.distrito, config, null)
@@ -594,7 +612,7 @@ export function simularTarifa(e: EntradaMotor, aprobadas: TarifaAprobada[] = [])
   }
   const [regla] = exactas
   const prodRegla = productoDe(regla)
-  const editada = prodRegla ? tarifaConfigurada(aprobadas, e.zona!, e.destino.distrito, prodRegla, e.fecha) : null
+  const editada = prodRegla ? tarifaConfigurada(aprobadas.filter(a => !a.almacenId), e.zona!, e.destino.distrito, prodRegla, e.fecha) : null
   if (editada) return simularConfigurada(c, regla.distrito, editada, regla)
   c.paso('B', true, `${regla.id}: ${e.tipoServicio} · ${e.modalidad} · ${e.tipoCarga}`)
 
@@ -633,7 +651,7 @@ function simularProvincia(c: Corrida, aprobadas: TarifaAprobada[]): ResultadoMot
     c.paso('D', false, `Producto ${e.tipoServicio} · ${e.modalidad} · ${e.tipoCarga} sin tarifa por destino`)
     return c.revision([sinTarifa])
   }
-  const config = tarifaConfigurada(aprobadas, 'Provincia', e.destino.distrito, producto, e.fecha)
+  const config = tarifaConfigurada(aprobadas, 'Provincia', e.destino.distrito, producto, e.fecha, e.destino.almacenId)
   if (config) return simularConfigurada(c, e.destino.distrito, config, null)
   c.paso('D', false, `«Provincia» · ${e.destino.distrito}: destino sin tarifa configurada`)
   return proponer(c, e.destino.distrito, producto, null, [],
@@ -757,7 +775,7 @@ function destinoDesdeOdoo(s: ServicioPago): EntradaMotor['destino'] {
   const a = s.almacenDestino
   if (!a || s.atributos.tipoServicio === 'Exportación') return null
   if (!a.distrito) return { distrito: a.nombre, acreditado: false, fuente: 'Almacén de Destino sin distrito en Odoo' }
-  return { distrito: a.distrito, acreditado: true, fuente: `Almacén de Destino: ${a.nombre}`, alerta: ALERTA_FUENTE_DESTINO }
+  return { distrito: a.distrito, acreditado: true, fuente: `Almacén de Destino: ${a.nombre}`, alerta: ALERTA_FUENTE_DESTINO, almacenId: a.id, almacen: a.nombre }
 }
 
 export function entradaDesdeOdoo(s: ServicioPago, devoluciones: DevolucionPago[]): EntradaMotor {

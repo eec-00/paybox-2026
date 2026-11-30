@@ -340,3 +340,35 @@ describe('tarifas por destino configurables', () => {
     expect(simularTarifa(e, [tarifa({})]).estado).toBe('requiere_revision')
   })
 })
+
+describe('rutas nuevas por destino exacto (Almacén de Destino)', () => {
+  const t = (over: Partial<TarifaAprobada>): TarifaAprobada => ({
+    id: 'a', zona: 'Provincia', distrito: 'Carabayllo', producto: 'IMO', monto: 150, aprobadoPor: 'Admin', aprobadoAt: '2026-11-30T10:00:00Z', ...over,
+  })
+  const servicio = (almacenId: number, almacen: string): EntradaMotor => ({
+    ...caso('S91111'), zona: 'Provincia', tipoCarga: 'IMO',
+    destino: { distrito: 'Carabayllo', acreditado: true, fuente: 'x', almacenId, almacen },
+  })
+
+  it('la propuesta lleva el almacén para guardar el precio por destino exacto', () => {
+    expect(simularTarifa(servicio(55, 'PLANTA NORTE')).propuesta).toMatchObject({ distrito: 'Carabayllo', almacenId: 55, almacen: 'PLANTA NORTE', monto: null })
+  })
+
+  it('cada almacén del mismo distrito tiene su precio; otro almacén queda pendiente', () => {
+    const cfg = [t({ almacenId: 55, almacen: 'PLANTA NORTE' })]
+    expect(simularTarifa(servicio(55, 'PLANTA NORTE'), cfg)).toMatchObject({ estado: 'simulado', total: 150, ruleIds: ['PROV-CARABAYLLO-A55-IMO'] })
+    expect(simularTarifa(servicio(77, 'PLANTA SUR'), cfg)).toMatchObject({ estado: 'requiere_revision', propuesta: { almacenId: 77 } })
+  })
+
+  it('el precio del almacén prima sobre el de todo el distrito', () => {
+    const cfg = [t({ id: 'd', monto: 120 }), t({ almacenId: 55, almacen: 'PLANTA NORTE', monto: 180 })]
+    expect(simularTarifa(servicio(55, 'PLANTA NORTE'), cfg).total).toBe(180)
+    expect(simularTarifa(servicio(77, 'PLANTA SUR'), cfg).total).toBe(120)
+  })
+
+  it('un precio por almacén no reemplaza el del tarifario', () => {
+    const cfg = [t({ zona: 'Zona 7', distrito: 'Lurín', producto: 'GEN', almacenId: 9, monto: 300 })]
+    const e = { ...caso('S91171'), destino: { distrito: 'Lurín', acreditado: true, fuente: 'x', almacenId: 9, almacen: 'X' } }
+    expect(simularTarifa(e, cfg).total).toBe(100)
+  })
+})

@@ -75,7 +75,7 @@ export function PagosConductoresSection() {
 
   const semana = useMemo(() => rangoSemanaPago(sabado), [sabado])
   const [editarPrecio, setEditarPrecio] = useState<PrecioAEditar | null>(null)
-  const ponerPrecio = (p: PropuestaTarifa) => setEditarPrecio(precioAEditar(p.zona, p.distrito, p.producto, tarifasAprobadas, p.fecha))
+  const ponerPrecio = (p: PropuestaTarifa) => setEditarPrecio(precioAEditar(p.zona, p.distrito, p.producto, tarifasAprobadas, p.fecha, p.almacenId, p.almacen))
 
   const fetchData = async ({ start, end }: { start: string; end: string }) => {
     setLoading(true)

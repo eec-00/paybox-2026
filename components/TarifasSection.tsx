@@ -28,6 +28,9 @@ interface FilaDestino {
   key: string
   zona: string
   distrito: string
+  /** Destino exacto (Almacén de Destino); null = todo el distrito */
+  almacenId: number | null
+  almacen: string | null
   enExcel: boolean
   celdas: Record<Producto, Celda>
 }
@@ -37,6 +40,7 @@ interface RutaNueva {
   key: string
   propuesta: PropuestaTarifa
   servicios: string[]
+  clientes: string[]
   ultima: string | null
 }
 
@@ -45,9 +49,10 @@ function rutasNuevas(servicios: ServicioPago[], devoluciones: DevolucionPago[], 
   for (const s of servicios) {
     const p = simularTarifa(entradaDesdeOdoo(s, devoluciones), tarifas).propuesta
     if (!p) continue
-    const key = `${p.zona}|${normalizar(p.distrito)}|${p.producto}`
-    const r = porRuta.get(key) ?? { key, propuesta: p, servicios: [], ultima: null }
+    const key = `${p.zona}|${normalizar(p.distrito)}|${p.almacenId ?? 0}|${p.producto}`
+    const r = porRuta.get(key) ?? { key, propuesta: p, servicios: [], clientes: [], ultima: null }
     r.servicios.push(servicioCodigo(s.name))
+    if (s.cliente && !r.clientes.includes(s.cliente)) r.clientes.push(s.cliente)
     if (s.fecha && (!r.ultima || s.fecha > r.ultima)) { r.ultima = s.fecha; r.propuesta = p }
     porRuta.set(key, r)
   }
@@ -58,12 +63,12 @@ const ordenZona = (z: string) => (ZONAS_TARIFA as readonly string[]).indexOf(z)
 
 function armarFilas(tarifas: TarifaAprobada[]): FilaDestino[] {
   const filas = new Map<string, FilaDestino>()
-  const fila = (zona: string, distrito: string, enExcel: boolean) => {
-    const key = `${zona}|${normalizar(distrito)}`
+  const fila = (zona: string, distrito: string, enExcel: boolean, almacenId: number | null = null, almacen: string | null = null) => {
+    const key = `${zona}|${normalizar(distrito)}|${almacenId ?? 0}`
     let f = filas.get(key)
     if (!f) {
       const vacia = (): Celda => ({ monto: null, origen: null, tarifa: null })
-      f = { key, zona, distrito, enExcel, celdas: { GEN: vacia(), IMO: vacia(), DES: vacia() } }
+      f = { key, zona, distrito, almacenId, almacen, enExcel, celdas: { GEN: vacia(), IMO: vacia(), DES: vacia() } }
       filas.set(key, f)
     }
     return f
@@ -74,10 +79,13 @@ function armarFilas(tarifas: TarifaAprobada[]): FilaDestino[] {
   }
   for (const t of tarifas) {
     const excel = REGLAS_ORDINARIAS.find(r => r.zona === t.zona && [r.distrito, ...r.alias].some(n => normalizar(n) === normalizar(t.distrito)))
-    const f = fila(t.zona, excel?.distrito ?? t.distrito, !!excel)
+    const f = t.almacenId
+      ? fila(t.zona, t.distrito, false, t.almacenId, t.almacen ?? `Almacén ${t.almacenId}`)
+      : fila(t.zona, excel?.distrito ?? t.distrito, !!excel)
     f.celdas[t.producto] = { monto: t.monto, origen: f.celdas[t.producto].origen === 'excel' ? 'editado' : 'nuevo', tarifa: t }
   }
-  return Array.from(filas.values()).sort((a, b) => ordenZona(a.zona) - ordenZona(b.zona) || a.distrito.localeCompare(b.distrito))
+  return Array.from(filas.values()).sort((a, b) => ordenZona(a.zona) - ordenZona(b.zona) || a.distrito.localeCompare(b.distrito)
+    || (a.almacen ?? '').localeCompare(b.almacen ?? ''))
 }
 
 export function TarifasSection() {
@@ -133,7 +141,7 @@ export function TarifasSection() {
 
   const filas = useMemo(() => {
     const q = normalizar(buscar)
-    return armarFilas(tarifas).filter(f => (!zona || f.zona === zona) && (!q || normalizar(f.distrito).includes(q)))
+    return armarFilas(tarifas).filter(f => (!zona || f.zona === zona) && (!q || normalizar(`${f.distrito} ${f.almacen ?? ''}`).includes(q)))
   }, [tarifas, buscar, zona])
 
   const onCambio = (guardadas: TarifaAprobada[], quitadas: string[]) =>
@@ -182,8 +190,8 @@ export function TarifasSection() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Destino</TableHead>
-                  <TableHead>Zona</TableHead>
+                  <TableHead>Destino (entregado en)</TableHead>
+                  <TableHead>Cliente</TableHead>
                   <TableHead>Tipo de servicio</TableHead>
                   <TableHead>Servicios</TableHead>
                   <TableHead className="text-right" />
@@ -192,8 +200,11 @@ export function TarifasSection() {
               <TableBody>
                 {nuevas.map(r => (
                   <TableRow key={r.key}>
-                    <TableCell className="font-medium whitespace-nowrap">{r.propuesta.distrito}</TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground">{r.propuesta.zona}</TableCell>
+                    <TableCell className="min-w-[220px]">
+                      <p className="font-medium">{r.propuesta.almacen ?? r.propuesta.distrito}</p>
+                      <p className="text-xs text-muted-foreground">{r.propuesta.distrito} · {r.propuesta.zona}</p>
+                    </TableCell>
+                    <TableCell className="max-w-[220px] text-xs">{r.clientes.join(', ') || '—'}</TableCell>
                     <TableCell className="whitespace-nowrap">{PRODUCTO_CORTO[r.propuesta.producto]}</TableCell>
                     <TableCell className="text-xs">
                       <span className="font-semibold">{r.servicios.length}</span>{' '}
@@ -202,7 +213,7 @@ export function TarifasSection() {
                       </span>
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button size="sm" className="h-8 whitespace-nowrap" onClick={() => setEditar(precioAEditar(r.propuesta.zona, r.propuesta.distrito, r.propuesta.producto, tarifas, null))}>
+                      <Button size="sm" className="h-8 whitespace-nowrap" onClick={() => setEditar(precioAEditar(r.propuesta.zona, r.propuesta.distrito, r.propuesta.producto, tarifas, null, r.propuesta.almacenId, r.propuesta.almacen))}>
                         Poner precio{r.propuesta.monto !== null ? ` (sugerido ${soles(r.propuesta.monto)})` : ''}
                       </Button>
                     </TableCell>
@@ -221,8 +232,9 @@ export function TarifasSection() {
       <div className="flex items-start gap-2.5 rounded-xl border border-info/30 bg-info-soft px-4 py-3 text-sm text-info-ink">
         <Info className="h-4 w-4 shrink-0 mt-0.5" />
         <p>
-          Haz clic en un precio para cambiarlo, o en <strong>Poner precio</strong> donde falta. Cada servicio a ese destino con
-          ese tipo de servicio usa este precio en Pagos conductores. Los precios marcados <strong>Editado</strong> reemplazan al
+          Haz clic en un precio para cambiarlo, o en <strong>Poner precio</strong> donde falta. Las rutas nuevas se guardan por
+          el destino exacto donde se entregó (almacén o planta del cliente en Odoo), así una misma provincia puede tener
+          precios distintos según lo lejos que quede. Cada servicio a ese destino con ese tipo de servicio usa este precio en Pagos conductores. Los precios marcados <strong>Editado</strong> reemplazan al
           tarifario; los <strong>Nuevo</strong> son destinos agregados aquí. Solo los administradores pueden cambiar precios.
         </p>
       </div>
@@ -253,10 +265,22 @@ export function TarifasSection() {
             {filas.map(f => (
               <TableRow key={f.key}>
                 <TableCell className="whitespace-nowrap text-muted-foreground">{f.zona}</TableCell>
-                <TableCell className="font-medium whitespace-nowrap">{f.distrito}</TableCell>
+                <TableCell className="whitespace-nowrap">
+                  {f.almacen ? (
+                    <>
+                      <p className="font-medium">{f.almacen}</p>
+                      <p className="text-xs text-muted-foreground">{f.distrito}</p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="font-medium">{f.distrito}</p>
+                      {!f.enExcel && <p className="text-xs text-muted-foreground">todo el distrito</p>}
+                    </>
+                  )}
+                </TableCell>
                 {PRODUCTOS.map(k => {
                   const c = f.celdas[k]
-                  const abrir = () => setEditar(precioAEditar(f.zona, f.distrito, k, tarifas))
+                  const abrir = () => setEditar(precioAEditar(f.zona, f.distrito, k, tarifas, null, f.almacenId, f.almacen))
                   return (
                     <TableCell key={k} className="text-right align-top">
                       {c.monto === null ? (
