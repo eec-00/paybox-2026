@@ -1,14 +1,14 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { Info, Pencil, Plus, RefreshCw, Route, Search } from 'lucide-react'
+import { AlertTriangle, Info, Loader2, Pencil, Plus, RefreshCw, Route, Search } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { PageHeader } from '@/components/ui/page-header'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { REGLAS_ORDINARIAS, normalizar, productoDe } from '@/lib/pruebas/motorZonas'
-import type { TarifaAprobada } from '@/lib/pruebas/pagosConductores'
+import { REGLAS_ORDINARIAS, entradaDesdeOdoo, normalizar, productoDe, simularTarifa, type PropuestaTarifa } from '@/lib/pruebas/motorZonas'
+import { servicioCodigo, toDateStr, type DevolucionPago, type ServicioPago, type TarifaAprobada } from '@/lib/pruebas/pagosConductores'
 import { ZONAS_TARIFA } from '@/lib/pruebas/tarifasDistrito'
 import {
   PRODUCTOS, PRODUCTO_CORTO, TarifaDialog, fechaDMY, precioAEditar, soles, type PrecioAEditar, type Producto,
@@ -30,6 +30,28 @@ interface FilaDestino {
   distrito: string
   enExcel: boolean
   celdas: Record<Producto, Celda>
+}
+
+/** Destino sin precio encontrado en los servicios del periodo */
+interface RutaNueva {
+  key: string
+  propuesta: PropuestaTarifa
+  servicios: string[]
+  ultima: string | null
+}
+
+function rutasNuevas(servicios: ServicioPago[], devoluciones: DevolucionPago[], tarifas: TarifaAprobada[]): RutaNueva[] {
+  const porRuta = new Map<string, RutaNueva>()
+  for (const s of servicios) {
+    const p = simularTarifa(entradaDesdeOdoo(s, devoluciones), tarifas).propuesta
+    if (!p) continue
+    const key = `${p.zona}|${normalizar(p.distrito)}|${p.producto}`
+    const r = porRuta.get(key) ?? { key, propuesta: p, servicios: [], ultima: null }
+    r.servicios.push(servicioCodigo(s.name))
+    if (s.fecha && (!r.ultima || s.fecha > r.ultima)) { r.ultima = s.fecha; r.propuesta = p }
+    porRuta.set(key, r)
+  }
+  return Array.from(porRuta.values()).sort((a, b) => b.servicios.length - a.servicios.length || a.propuesta.distrito.localeCompare(b.propuesta.distrito))
 }
 
 const ordenZona = (z: string) => (ZONAS_TARIFA as readonly string[]).indexOf(z)
@@ -65,6 +87,33 @@ export function TarifasSection() {
   const [buscar, setBuscar] = useState('')
   const [zona, setZona] = useState('')
   const [editar, setEditar] = useState<PrecioAEditar | 'nueva' | null>(null)
+  const [semanas, setSemanas] = useState(4)
+  const [servicios, setServicios] = useState<ServicioPago[]>([])
+  const [devoluciones, setDevoluciones] = useState<DevolucionPago[]>([])
+  const [cargandoServ, setCargandoServ] = useState(true)
+  const [errorServ, setErrorServ] = useState<string | null>(null)
+
+  const cargarServicios = async (n: number) => {
+    setCargandoServ(true)
+    setErrorServ(null)
+    try {
+      const hoy = new Date()
+      const desde = new Date(hoy)
+      desde.setDate(hoy.getDate() - n * 7)
+      const res = await fetch(`/api/pruebas/pagos-conductores?start=${toDateStr(desde)}&end=${toDateStr(hoy)}`)
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'No se pudieron revisar los servicios')
+      setServicios(data.servicios ?? [])
+      setDevoluciones(data.devoluciones ?? [])
+    } catch (e) {
+      setErrorServ(e instanceof Error ? e.message : String(e))
+    } finally {
+      setCargandoServ(false)
+    }
+  }
+  useEffect(() => { cargarServicios(semanas) }, [semanas])
+
+  const nuevas = useMemo(() => rutasNuevas(servicios, devoluciones, tarifas), [servicios, devoluciones, tarifas])
 
   const cargar = async () => {
     setLoading(true)
@@ -99,8 +148,8 @@ export function TarifasSection() {
         description="Cuánto se paga al conductor según el destino y el tipo de servicio"
         actions={
           <div className="flex gap-2">
-            <Button variant="outline" size="sm" onClick={cargar} disabled={loading} className="h-8 gap-1.5">
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <Button variant="outline" size="sm" onClick={() => { cargar(); cargarServicios(semanas) }} disabled={loading || cargandoServ} className="h-8 gap-1.5">
+              <RefreshCw className={`h-3.5 w-3.5 ${loading || cargandoServ ? 'animate-spin' : ''}`} />
               Actualizar
             </Button>
             <Button size="sm" onClick={() => setEditar('nueva')} className="h-8 gap-1.5">
@@ -110,6 +159,64 @@ export function TarifasSection() {
           </div>
         }
       />
+
+      <div className="rounded-xl border border-warning/40">
+        <div className="flex flex-wrap items-center gap-2 border-b border-warning/30 bg-warning-soft px-4 py-3 text-warning-ink">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <p className="font-semibold">
+            Rutas nuevas sin precio {!cargandoServ && `(${nuevas.length})`}
+          </p>
+          <span className="text-sm">detectadas en los servicios de las últimas</span>
+          <select value={semanas} onChange={e => setSemanas(Number(e.target.value))} className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground" aria-label="Periodo a revisar">
+            {[2, 4, 8, 12].map(n => <option key={n} value={n}>{n} semanas</option>)}
+          </select>
+        </div>
+        {cargandoServ ? (
+          <p className="flex items-center gap-2 px-4 py-4 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Revisando servicios…</p>
+        ) : errorServ ? (
+          <p className="px-4 py-4 text-sm text-destructive-ink">{errorServ}</p>
+        ) : nuevas.length === 0 ? (
+          <p className="px-4 py-4 text-sm text-muted-foreground">Todos los destinos de estos servicios ya tienen precio.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Destino</TableHead>
+                  <TableHead>Zona</TableHead>
+                  <TableHead>Tipo de servicio</TableHead>
+                  <TableHead>Servicios</TableHead>
+                  <TableHead className="text-right" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {nuevas.map(r => (
+                  <TableRow key={r.key}>
+                    <TableCell className="font-medium whitespace-nowrap">{r.propuesta.distrito}</TableCell>
+                    <TableCell className="whitespace-nowrap text-muted-foreground">{r.propuesta.zona}</TableCell>
+                    <TableCell className="whitespace-nowrap">{PRODUCTO_CORTO[r.propuesta.producto]}</TableCell>
+                    <TableCell className="text-xs">
+                      <span className="font-semibold">{r.servicios.length}</span>{' '}
+                      <span className="text-muted-foreground">
+                        ({r.servicios.slice(0, 4).join(', ')}{r.servicios.length > 4 ? '…' : ''}){r.ultima && ` · último ${fechaDMY(r.ultima)}`}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button size="sm" className="h-8 whitespace-nowrap" onClick={() => setEditar(precioAEditar(r.propuesta.zona, r.propuesta.distrito, r.propuesta.producto, tarifas, null))}>
+                        Poner precio{r.propuesta.monto !== null ? ` (sugerido ${soles(r.propuesta.monto)})` : ''}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+        <p className="border-t px-4 py-2 text-xs text-muted-foreground">
+          El destino sale del «Almacén de Destino» de cada servicio en Odoo. Los servicios sin almacén de destino (o sin
+          distrito) no aparecen aquí: hay que completar ese dato en Odoo.
+        </p>
+      </div>
 
       <div className="flex items-start gap-2.5 rounded-xl border border-info/30 bg-info-soft px-4 py-3 text-sm text-info-ink">
         <Info className="h-4 w-4 shrink-0 mt-0.5" />
