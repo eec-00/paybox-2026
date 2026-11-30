@@ -17,7 +17,7 @@ import { ZONAS_TARIFA } from '@/lib/pruebas/tarifasDistrito'
 type Producto = TarifaAprobada['producto']
 
 /** Datos para crear o reemplazar una tarifa por destino */
-interface NuevaTarifa {
+export interface NuevaTarifa {
   zona: string
   distrito: string
   producto: Producto
@@ -61,7 +61,7 @@ interface Fila {
 }
 
 /** Destino sin tarifa: importe propuesto (o vacío) para guardarlo y reutilizarlo (solo servicios reales) */
-function PropuestaBox({ p, onGuardar }: { p: PropuestaTarifa; onGuardar?: (t: NuevaTarifa) => Promise<void> }) {
+export function PropuestaBox({ p, onGuardar }: { p: PropuestaTarifa; onGuardar?: (t: NuevaTarifa) => Promise<void> }) {
   const [monto, setMonto] = useState(p.monto === null ? '' : String(p.monto))
   const [desde, setDesde] = useState(p.fecha ?? '')
   const [enviando, setEnviando] = useState(false)
@@ -348,23 +348,10 @@ function TablaResultados({ filas, onGuardar }: { filas: Fila[]; onGuardar?: (t: 
   )
 }
 
-interface PanelProps {
-  servicios: ServicioPago[]
-  devoluciones: DevolucionPago[]
-  /** Tarifas de distritos nuevos ya validadas (tabla pruebas_tarifas_distrito) */
-  aprobadas: TarifaAprobada[]
-  onAprobadas: (t: TarifaAprobada[]) => void
-}
-
-export function MotorZonasPanel({ servicios, devoluciones, aprobadas, onAprobadas }: PanelProps) {
-  const [abierto, setAbierto] = useState(true)
-  const [verSemana, setVerSemana] = useState(false)
-  const [errorQuitar, setErrorQuitar] = useState<string | null>(null)
-
-  const [agregando, setAgregando] = useState(false)
-
+/** Guarda (crea o reemplaza) una tarifa por destino, con confirmación; la usa también la tabla de conductores */
+export function useGuardarTarifa(aprobadas: TarifaAprobada[], onAprobadas: (t: TarifaAprobada[]) => void) {
   const confirmar = useConfirm()
-  const guardarNueva = async (t: NuevaTarifa) => {
+  return async (t: NuevaTarifa) => {
     const existente = aprobadas.find(a => a.zona === t.zona && a.producto === t.producto && a.distrito.toLowerCase() === t.distrito.toLowerCase())
     const ok = await confirmar({
       title: `¿Guardar ${soles(t.monto)} para ${t.distrito}?`,
@@ -381,6 +368,26 @@ export function MotorZonasPanel({ servicios, devoluciones, aprobadas, onAprobada
     onAprobadas([...aprobadas.filter(a => a.id !== nueva.id), nueva])
     toast.success(`Tarifa guardada: ${nueva.distrito} · ${soles(nueva.monto)}`)
   }
+
+}
+
+interface PanelProps {
+  servicios: ServicioPago[]
+  devoluciones: DevolucionPago[]
+  /** Tarifas de distritos nuevos ya validadas (tabla pruebas_tarifas_distrito) */
+  aprobadas: TarifaAprobada[]
+  onAprobadas: (t: TarifaAprobada[]) => void
+}
+
+export function MotorZonasPanel({ servicios, devoluciones, aprobadas, onAprobadas }: PanelProps) {
+  const [abierto, setAbierto] = useState(true)
+  const [verSemana, setVerSemana] = useState(false)
+  const [errorQuitar, setErrorQuitar] = useState<string | null>(null)
+
+  const [agregando, setAgregando] = useState(false)
+
+  const confirmar = useConfirm()
+  const guardarNueva = useGuardarTarifa(aprobadas, onAprobadas)
 
   const editar = async (id: string, cambios: { monto: number; vigenteDesde: string | null; notas: string | null }) => {
     const res = await fetch('/api/pruebas/tarifas-distrito', {

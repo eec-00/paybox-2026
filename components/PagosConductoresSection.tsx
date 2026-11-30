@@ -17,9 +17,9 @@ import {
 import {
   CONCEPTO_LABEL, calcularAdicionales, esFinalizado, horaLabel, totalAdicionales, type Adicional, type EstadoAdicional,
 } from '@/lib/pruebas/adicionalesConductores'
-import { VERSION_TARIFARIO, entradaDesdeOdoo, simularTarifa, type LineaMotor } from '@/lib/pruebas/motorZonas'
+import { VERSION_TARIFARIO, entradaDesdeOdoo, simularTarifa, type LineaMotor, type PropuestaTarifa } from '@/lib/pruebas/motorZonas'
 import { ErrorCarga } from '@/components/ui/alert'
-import { MotorZonasPanel } from '@/components/MotorZonasPanel'
+import { MotorZonasPanel, PropuestaBox, useGuardarTarifa } from '@/components/MotorZonasPanel'
 
 const VERSION_NUEVAS = VIGENCIA_REGLAS_NOV.split('-').reverse().join('/')
 
@@ -45,7 +45,7 @@ function Estado({ estado }: { estado: EstadoAdicional }) {
 }
 
 /** Una línea de tarifa base del motor para un conductor (principal o retorno) */
-interface FilaTarifa { servicio: ServicioPago; linea: LineaMotor; motivo: string | null }
+interface FilaTarifa { servicio: ServicioPago; linea: LineaMotor; motivo: string | null; propuesta: PropuestaTarifa | null }
 
 interface ResumenConductor {
   key: string
@@ -73,6 +73,7 @@ export function PagosConductoresSection() {
   const [detalle, setDetalle] = useState<{ adicional: Adicional; conductor: string } | null>(null)
 
   const semana = useMemo(() => rangoSemanaPago(sabado), [sabado])
+  const guardarTarifa = useGuardarTarifa(tarifasAprobadas, setTarifasAprobadas)
 
   const fetchData = async ({ start, end }: { start: string; end: string }) => {
     setLoading(true)
@@ -124,7 +125,7 @@ export function PagosConductoresSection() {
       for (const linea of res.lineas) {
         const r = obtener(linea.conductorId, linea.conductor)
         const simulada = linea.estado === 'simulado' && res.estado === 'simulado'
-        r.tarifas.push({ servicio: s, linea, motivo: simulada ? null : (res.motivos[0] ?? 'Requiere revisión') })
+        r.tarifas.push({ servicio: s, linea, motivo: simulada ? null : (res.motivos[0] ?? 'Requiere revisión'), propuesta: linea.tramo === 'principal' ? res.propuesta : null })
         if (linea.tramo === 'principal') r.servicios++
         if (simulada) r.subtotal += linea.monto!
         else r.enRevision++
@@ -300,7 +301,7 @@ export function PagosConductoresSection() {
                                 </TableRow>
                               </TableHeader>
                               <TableBody>
-                                {r.tarifas.map(({ servicio: s, linea, motivo }) => (
+                                {r.tarifas.map(({ servicio: s, linea, motivo, propuesta }) => (
                                   <TableRow key={`${s.id}-${linea.tramo}`} className={motivo ? 'bg-red-50/40' : undefined}>
                                     <TableCell className="pl-10 font-mono text-xs font-semibold whitespace-nowrap">
                                       {servicioCodigo(s.name)}
@@ -318,6 +319,11 @@ export function PagosConductoresSection() {
                                         <span>{linea.concepto}</span>
                                       </span>
                                       {motivo && <p className="mt-0.5 text-red-800">{motivo}</p>}
+                                      {propuesta && (
+                                        <div className="mt-1.5">
+                                          <PropuestaBox key={`${propuesta.zona}|${propuesta.distrito}|${propuesta.producto}`} p={propuesta} onGuardar={guardarTarifa} />
+                                        </div>
+                                      )}
                                       {linea.hito && <p className="mt-0.5 text-muted-foreground">{linea.hito.codigo} · {linea.hito.momento}</p>}
                                     </TableCell>
                                     <TableCell className="text-right text-xs font-semibold tabular-nums whitespace-nowrap">
