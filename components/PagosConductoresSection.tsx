@@ -19,7 +19,8 @@ import {
 } from '@/lib/pruebas/adicionalesConductores'
 import { VERSION_TARIFARIO, entradaDesdeOdoo, simularTarifa, type LineaMotor, type PropuestaTarifa } from '@/lib/pruebas/motorZonas'
 import { ErrorCarga } from '@/components/ui/alert'
-import { MotorZonasPanel, PropuestaBox, useGuardarTarifa } from '@/components/MotorZonasPanel'
+import { BotonPonerPrecio, MotorZonasPanel } from '@/components/MotorZonasPanel'
+import { TarifaDialog, precioAEditar, type PrecioAEditar } from '@/components/TarifaDialog'
 
 const VERSION_NUEVAS = VIGENCIA_REGLAS_NOV.split('-').reverse().join('/')
 
@@ -73,7 +74,8 @@ export function PagosConductoresSection() {
   const [detalle, setDetalle] = useState<{ adicional: Adicional; conductor: string } | null>(null)
 
   const semana = useMemo(() => rangoSemanaPago(sabado), [sabado])
-  const guardarTarifa = useGuardarTarifa(tarifasAprobadas, setTarifasAprobadas)
+  const [editarPrecio, setEditarPrecio] = useState<PrecioAEditar | null>(null)
+  const ponerPrecio = (p: PropuestaTarifa) => setEditarPrecio(precioAEditar(p.zona, p.distrito, p.producto, tarifasAprobadas, p.fecha))
 
   const fetchData = async ({ start, end }: { start: string; end: string }) => {
     setLoading(true)
@@ -321,7 +323,7 @@ export function PagosConductoresSection() {
                                       {motivo && <p className="mt-0.5 text-red-800">{motivo}</p>}
                                       {propuesta && (
                                         <div className="mt-1.5">
-                                          <PropuestaBox key={`${propuesta.zona}|${propuesta.distrito}|${propuesta.producto}`} p={propuesta} onGuardar={guardarTarifa} />
+                                          <BotonPonerPrecio p={propuesta} onPonerPrecio={ponerPrecio} />
                                         </div>
                                       )}
                                       {linea.hito && <p className="mt-0.5 text-muted-foreground">{linea.hito.codigo} · {linea.hito.momento}</p>}
@@ -407,6 +409,11 @@ export function PagosConductoresSection() {
         13 No devolución (incidencia, nunca descuento). 08 Pernocte S/ 40 por noche aprobada en Pruebas {">"} Pernoctes (sin provincia, hotel ni movilidad depositada). La semana va de
         sábado a viernes; el básico mensual no se incluye.
       </p>
+      <TarifaDialog
+        editar={editarPrecio}
+        onClose={() => setEditarPrecio(null)}
+        onCambio={(guardadas, quitadas) => setTarifasAprobadas(prev => [...prev.filter(t => !quitadas.includes(t.id) && !guardadas.some(g => g.id === t.id)), ...guardadas])}
+      />
     </div>
   )
 }

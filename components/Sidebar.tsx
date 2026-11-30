@@ -29,6 +29,7 @@ import {
   Timer,
   FlaskConical,
   Moon,
+  Route,
   Building2,
 } from 'lucide-react'
 
@@ -329,6 +330,15 @@ export function Sidebar({
           label: 'Pagos Conductores',
           icon: Wallet,
           description: 'Pago por servicio según zona',
+          adminOnly: false,
+        },
+        {
+          type: 'item',
+          id: 'pruebas-tarifas',
+          href: '/pruebas/tarifas',
+          label: 'Tarifas',
+          icon: Route,
+          description: 'Precio por destino y ruta',
           adminOnly: false,
         },
         {

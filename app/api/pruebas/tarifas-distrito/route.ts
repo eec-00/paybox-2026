@@ -5,7 +5,7 @@ import { puedeVerModulo } from '@/lib/utils/modulos'
 import { REGLAS_ORDINARIAS, normalizar, productoDe } from '@/lib/pruebas/motorZonas'
 import type { TarifaAprobada } from '@/lib/pruebas/pagosConductores'
 import {
-  COLUMNAS_TARIFA, ZONAS_TARIFA, aTarifa, montoValido, type FilaTarifaDistrito,
+  COLUMNAS_TARIFA, ZONAS_TARIFA, aTarifa, leerTarifas, montoValido, type FilaTarifaDistrito,
 } from '@/lib/pruebas/tarifasDistrito'
 
 // Tarifas por destino configuradas en Paybox (módulo Pruebas · Pagos
@@ -16,6 +16,7 @@ import {
 //       zona: lo puede hacer cualquiera con acceso a Pruebas, como hasta ahora.
 //       Un importe distinto, un destino en Provincia o un distrito que ya tiene
 //       tarifa en el Excel es una decisión de importe: solo admin/developer.
+// GET   lista las tarifas configuradas.
 // PATCH edita importe, vigencia o notas de una tarifa (solo admin/developer).
 // DELETE la quita (solo admin/developer).
 
@@ -52,6 +53,17 @@ function leerVigencia(v: unknown): string | null | undefined | false {
 function leerNotas(v: unknown): string | null | undefined {
   if (v === undefined) return undefined
   return typeof v === 'string' && v.trim() ? v.trim().slice(0, 300) : null
+}
+
+/** GET → todas las tarifas configuradas en Paybox (página Pruebas > Tarifas) */
+export async function GET() {
+  try {
+    const u = await usuarioActual()
+    if ('error' in u) return u.error
+    return NextResponse.json({ tarifas: await leerTarifas(createAdminClient()), esAdmin: u.esAdmin })
+  } catch (err) {
+    return NextResponse.json({ error: mensaje(err) }, { status: 500 })
+  }
 }
 
 /** POST { zona, distrito, producto, monto?, vigenteDesde?, notas? } */

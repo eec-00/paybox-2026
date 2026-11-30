@@ -33,7 +33,7 @@ const MODULOS: Modulo[] = [
   { id: 'administracion', label: 'Administración', description: 'Usuarios y conductores con acceso', icon: Shield, adminOnly: true,
     paginas: [{ id: 'admin-usuarios', href: '/administracion/usuarios' }, { id: 'admin-conductores', href: '/administracion/conductores' }] },
   { id: 'pruebas', label: 'Pruebas', description: 'Simulaciones de pagos a conductores y pernoctes', icon: FlaskConical, prueba: true,
-    paginas: [{ id: 'pruebas-pagos-conductores', href: '/pruebas/pagos-conductores' }, { id: 'pruebas-pernoctes', href: '/pruebas/pernoctes' }] },
+    paginas: [{ id: 'pruebas-pagos-conductores', href: '/pruebas/pagos-conductores' }, { id: 'pruebas-tarifas', href: '/pruebas/tarifas' }, { id: 'pruebas-pernoctes', href: '/pruebas/pernoctes' }] },
   { id: 'updates', label: 'Actualizaciones', description: 'Novedades y mejoras del sistema', icon: Megaphone,
     paginas: [{ id: 'updates', href: '/updates' }] },
 ]
