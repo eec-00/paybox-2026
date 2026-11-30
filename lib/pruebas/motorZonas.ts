@@ -275,14 +275,20 @@ export interface PasoTraza {
   detalle: string
 }
 
-/** Tarifa de zona propuesta para un distrito sin importe propio, a validar por Administración */
+/**
+ * Destino sin importe propio: tarifa a configurar en Paybox. Si la zona paga
+ * igual en todos sus distritos se propone ese importe; si no (Provincia, zona
+ * sin tarifa única) `monto` es null y se escribe a mano.
+ */
 export interface PropuestaTarifa {
   zona: string
   distrito: string
   producto: TarifaAprobada['producto']
-  monto: number
-  /** Reglas de la zona de donde sale el importe */
+  monto: number | null
+  /** Reglas de la zona de donde sale el importe (vacío si no hay propuesta) */
   base: string[]
+  /** Fecha del servicio que originó la propuesta: vigencia sugerida */
+  fecha: string | null
 }
 
 export interface ResultadoMotor {
@@ -429,6 +435,57 @@ export function claveAprobacion(zona: string, distrito: string, producto: string
   return `${normalizar(zona)}|${normalizar(distrito)}|${producto}`
 }
 
+/** Producto tarifario (GEN, IMO, DES) del servicio; null si no es uno de los tres */
+export function productoDeEntrada(e: Pick<EntradaMotor, 'tipoServicio' | 'modalidad' | 'tipoCarga'>): TarifaAprobada['producto'] | null {
+  if (e.tipoServicio === 'Despacho' && e.modalidad === 'Carga Suelta') return 'DES'
+  if ((e.tipoServicio === 'Importación' || e.tipoServicio === 'Exportación') && CONTENEDOR.includes(e.modalidad as ModalidadOdoo)) {
+    if (e.tipoCarga === 'General') return 'GEN'
+    if (e.tipoCarga === 'IMO' || e.tipoCarga === 'IQBF') return 'IMO'
+  }
+  return null
+}
+
+/** Tarifa configurada en Paybox para el destino y producto, vigente a la fecha del servicio */
+export function tarifaConfigurada(
+  aprobadas: TarifaAprobada[], zona: string, distrito: string, producto: TarifaAprobada['producto'], fecha: string | null,
+): TarifaAprobada | null {
+  const clave = claveAprobacion(zona, distrito, producto)
+  return aprobadas.find(a => claveAprobacion(a.zona, a.distrito, a.producto) === clave
+    && (!a.vigenteDesde || (!!fecha && fecha >= a.vigenteDesde))) ?? null
+}
+
+const idConfigurada = (zona: string, distrito: string, producto: string) =>
+  `${zona === 'Provincia' ? 'PROV' : zona.replace('Zona ', 'Z')}-${claveDistrito(distrito)}-${producto}`
+
+const fechaCorta = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/')
+
+/** Destino con tarifa configurada en Paybox: se usa ese importe (prima sobre el Excel) */
+function simularConfigurada(c: Corrida, distrito: string, t: TarifaAprobada, excel: Regla | null): ResultadoMotor {
+  const e = c.e
+  const id = idConfigurada(e.zona!, distrito, t.producto)
+  c.candidatos = [id]
+  const quien = t.actualizadoPor ?? t.aprobadoPor
+  c.paso('B', true, `«${distrito}» con tarifa configurada en Paybox: S/${t.monto}${quien ? ` (${quien})` : ''}${t.vigenteDesde ? ` · vigente desde ${fechaCorta(t.vigenteDesde)}` : ''}`)
+  if (!e.principal.hito) {
+    c.paso('B', false, 'Tramo sin hito operativo marcado')
+    return c.revision(['Tramo del conductor sin hito operativo acreditado (el cierre administrativo no cuenta)'])
+  }
+  c.paso('B', true, `Tramo acreditado por ${e.principal.hito.codigo} ${e.principal.hito.momento}`)
+  const fecha = t.actualizadoAt ?? t.aprobadoAt
+  const origen = excel
+    ? `TARIFA EDITADA EN PAYBOX: reemplaza S/${montoVigente(excel, e.fecha)} del Excel (${excel.id})`
+    : e.zona === 'Provincia' ? 'TARIFA DE DESTINO EN PROVINCIA CONFIGURADA EN PAYBOX' : 'TARIFA DE DISTRITO CONFIGURADA EN PAYBOX'
+  c.alertas.push(`${origen}${quien ? ` · ${quien}, ${fechaCorta(fecha)}` : ''}${t.notas ? ` · ${t.notas}` : ''}. ${ALERTA_VIGENCIA}`)
+  return c.cerrar([c.linea('principal', e.principal, `Tarifa ${distrito}${excel ? '' : ` (${e.zona === 'Provincia' ? 'destino' : 'zona'})`}`, id, t.monto, 'Tarifa configurada en Paybox · pruebas_tarifas_distrito')])
+}
+
+/** Destino sin tarifa: queda en revisión con la propuesta para configurarla */
+function proponer(c: Corrida, distrito: string, producto: TarifaAprobada['producto'], monto: number | null, base: string[], motivo: string): ResultadoMotor {
+  c.propuesta = { zona: c.e.zona!, distrito, producto, monto, base, fecha: c.e.fecha }
+  if (base.length) c.candidatos = base
+  return c.revision([motivo])
+}
+
 /**
  * Distrito sin importe propio en una zona ya configurada (desde VIGENCIA_REGLAS_NOV):
  * se propone la tarifa de la zona; si Administración ya la validó, se reutiliza.
@@ -436,33 +493,26 @@ export function claveAprobacion(zona: string, distrito: string, producto: string
 function simularDistritoNuevo(c: Corrida, distrito: string, aprobadas: TarifaAprobada[]): ResultadoMotor {
   const e = c.e
   const deZona = REGLAS_ORDINARIAS.filter(r => r.zona === e.zona && cubre(r, e))
-  const producto = deZona.map(productoDe).find(Boolean) ?? null
+  const producto = deZona.map(productoDe).find(Boolean) ?? productoDeEntrada(e)
   const montos = Array.from(new Set(deZona.map(r => montoVigente(r, e.fecha))))
-  if (!producto || montos.length !== 1) {
-    const detalle = deZona.length === 0
-      ? `${e.zona} no tiene tarifa para ${e.tipoServicio} · ${e.modalidad} · ${e.tipoCarga}`
-      : `Los distritos de ${e.zona} no pagan lo mismo (${montos.map(m => `S/${m}`).join(', ')}): no se puede proponer una tarifa de zona`
+  if (!producto) {
+    const detalle = `${e.zona} no tiene tarifa para ${e.tipoServicio} · ${e.modalidad} · ${e.tipoCarga}`
     c.paso('B', false, detalle)
     return c.revision([`«${distrito}» no tiene importe propio en el tarifario. ${detalle}`])
   }
+  const config = tarifaConfigurada(aprobadas, e.zona!, distrito, producto, e.fecha)
+  if (config) return simularConfigurada(c, distrito, config, null)
+  if (montos.length !== 1) {
+    const detalle = deZona.length === 0
+      ? `${e.zona} no tiene tarifa para ${e.tipoServicio} · ${e.modalidad} · ${e.tipoCarga}`
+      : `Los distritos de ${e.zona} no pagan lo mismo (${montos.map(m => `S/${m}`).join(', ')}): no se puede proponer una tarifa de zona`
+    c.paso('B', false, `${detalle}; falta definir el importe`)
+    return proponer(c, distrito, producto, null, [], `«${distrito}» no tiene importe propio en el tarifario. ${detalle}: hay que definir el importe a mano`)
+  }
   const [monto] = montos
-  const id = `${e.zona!.replace('Zona ', 'Z')}-${claveDistrito(distrito)}-${producto}`
-  const aprobada = aprobadas.find(a => claveAprobacion(a.zona, a.distrito, a.producto) === claveAprobacion(e.zona!, distrito, producto))
-  if (!aprobada) {
-    c.propuesta = { zona: e.zona!, distrito, producto, monto, base: deZona.map(r => r.id) }
-    c.candidatos = deZona.map(r => r.id)
-    c.paso('B', false, `«${distrito}» sin importe propio: tarifa de ${e.zona} propuesta S/${monto} (${deZona.map(r => r.id).join(', ')}), pendiente de validar`)
-    return c.revision([`«${distrito}» es nuevo en ${e.zona}: se propone la tarifa de la zona (S/${monto}); Administración debe validarla antes de aplicarla`])
-  }
-  c.candidatos = [id]
-  c.paso('B', true, `«${distrito}» sin importe propio: tarifa validada por Administración S/${aprobada.monto}${aprobada.aprobadoPor ? ` (${aprobada.aprobadoPor})` : ''}`)
-  if (!e.principal.hito) {
-    c.paso('B', false, 'Tramo sin hito operativo marcado')
-    return c.revision(['Tramo del conductor sin hito operativo acreditado (el cierre administrativo no cuenta)'])
-  }
-  c.paso('B', true, `Tramo acreditado por ${e.principal.hito.codigo} ${e.principal.hito.momento}`)
-  c.alertas.push(`TARIFA DE ZONA VALIDADA POR ADMINISTRACIÓN${aprobada.aprobadoPor ? ` (${aprobada.aprobadoPor}, ${aprobada.aprobadoAt.slice(0, 10)})` : ''}. ${ALERTA_VIGENCIA}`)
-  return c.cerrar([c.linea('principal', e.principal, `Tarifa ${distrito} (zona)`, id, aprobada.monto, `Tarifa de ${e.zona} validada en Paybox · pruebas_tarifas_distrito`)])
+  c.paso('B', false, `«${distrito}» sin importe propio: tarifa de ${e.zona} propuesta S/${monto} (${deZona.map(r => r.id).join(', ')}), pendiente de validar`)
+  return proponer(c, distrito, producto, monto, deZona.map(r => r.id),
+    `«${distrito}» es nuevo en ${e.zona}: se propone la tarifa de la zona (S/${monto}); Administración debe validarla antes de aplicarla`)
 }
 
 export function simularTarifa(e: EntradaMotor, aprobadas: TarifaAprobada[] = []): ResultadoMotor {
@@ -496,11 +546,8 @@ export function simularTarifa(e: EntradaMotor, aprobadas: TarifaAprobada[] = [])
   // B2 · ruta exacta
   if (e.itinerario) return simularRuta(c, e.itinerario)
 
-  // D · Provincia
-  if (e.zona === 'Provincia') {
-    c.paso('D', false, '«Provincia» sin itinerario acreditado')
-    return c.revision(['«Provincia» no tiene tarifa ordinaria ni equivale a Zona 0: requiere ruta especial con itinerario completo acreditado'])
-  }
+  // D · Provincia: solo con ruta exacta o con tarifa de destino configurada en Paybox
+  if (e.zona === 'Provincia') return simularProvincia(c, aprobadas)
 
   // B3 · distrito físico acreditado
   c.candidatos = TARIFARIO.filter(r => r.zona === e.zona).map(r => r.id)
@@ -519,6 +566,12 @@ export function simularTarifa(e: EntradaMotor, aprobadas: TarifaAprobada[] = [])
     return simularDistritoNuevo(c, e.destino.distrito, aprobadas)
   }
   if (delDistrito.length === 0) {
+    const prod = productoDeEntrada(e)
+    const config = prod ? tarifaConfigurada(aprobadas, e.zona!, e.destino.distrito, prod, e.fecha) : null
+    if (config) {
+      c.paso('B', true, `Destino acreditado: ${e.destino.distrito} (${e.destino.fuente})`)
+      return simularConfigurada(c, e.destino.distrito, config, null)
+    }
     c.paso('B', false, `«${e.destino.distrito}» sin importe literal en el Excel`)
     return c.revision([`«${e.destino.distrito}» no tiene importe literal en el tarifario: no se extiende la tarifa de otro distrito de la zona`])
   }
@@ -540,6 +593,9 @@ export function simularTarifa(e: EntradaMotor, aprobadas: TarifaAprobada[] = [])
     return c.revision([detalle])
   }
   const [regla] = exactas
+  const prodRegla = productoDe(regla)
+  const editada = prodRegla ? tarifaConfigurada(aprobadas, e.zona!, e.destino.distrito, prodRegla, e.fecha) : null
+  if (editada) return simularConfigurada(c, regla.distrito, editada, regla)
   c.paso('B', true, `${regla.id}: ${e.tipoServicio} · ${e.modalidad} · ${e.tipoCarga}`)
 
   const vig = fueraDeVigencia(e.fecha!)
@@ -561,6 +617,27 @@ export function simularTarifa(e: EntradaMotor, aprobadas: TarifaAprobada[] = [])
   }
   if (regla.alcancePorConfirmar) c.alertas.push(regla.alcancePorConfirmar)
   return c.cerrar([c.linea('principal', e.principal, `Tarifa ${regla.distrito}`, regla.id, monto, regla.fuente)])
+}
+
+function simularProvincia(c: Corrida, aprobadas: TarifaAprobada[]): ResultadoMotor {
+  const e = c.e
+  const sinTarifa = '«Provincia» no tiene tarifa ordinaria ni equivale a Zona 0: requiere ruta especial con itinerario completo acreditado o una tarifa de destino configurada'
+  if (!e.destino || !e.destino.acreditado) {
+    c.paso('D', false, e.destino ? `«Provincia» con destino «${e.destino.distrito}» sin acreditar` : '«Provincia» sin itinerario ni destino acreditado')
+    return c.revision([sinTarifa])
+  }
+  c.paso('B', true, `Destino acreditado: ${e.destino.distrito} (${e.destino.fuente})`)
+  if (e.destino.alerta) c.alertas.push(e.destino.alerta)
+  const producto = productoDeEntrada(e)
+  if (!producto) {
+    c.paso('D', false, `Producto ${e.tipoServicio} · ${e.modalidad} · ${e.tipoCarga} sin tarifa por destino`)
+    return c.revision([sinTarifa])
+  }
+  const config = tarifaConfigurada(aprobadas, 'Provincia', e.destino.distrito, producto, e.fecha)
+  if (config) return simularConfigurada(c, e.destino.distrito, config, null)
+  c.paso('D', false, `«Provincia» · ${e.destino.distrito}: destino sin tarifa configurada`)
+  return proponer(c, e.destino.distrito, producto, null, [],
+    `«Provincia» no equivale a Zona 0: «${e.destino.distrito}» es un destino nuevo, hay que definir su tarifa (se reutiliza en los siguientes servicios)`)
 }
 
 function simularRuta(c: Corrida, itinerario: string): ResultadoMotor {

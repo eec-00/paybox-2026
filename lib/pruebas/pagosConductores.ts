@@ -124,7 +124,11 @@ export function reglasNuevas(fecha: string | false | null | undefined): boolean 
   return !!fecha && fecha >= VIGENCIA_REGLAS_NOV
 }
 
-/** Tarifa de un distrito nuevo validada por Administración (tabla pruebas_tarifas_distrito) */
+/**
+ * Tarifa por destino configurada en Paybox (tabla pruebas_tarifas_distrito):
+ * distrito nuevo de una zona, destino en Provincia o importe que reemplaza al
+ * del Excel. Se reutiliza en los siguientes servicios con el mismo destino y producto.
+ */
 export interface TarifaAprobada {
   id: string
   zona: string
@@ -134,6 +138,12 @@ export interface TarifaAprobada {
   monto: number
   aprobadoPor: string | null
   aprobadoAt: string
+  /** Desde qué fecha de servicio aplica (YYYY-MM-DD); null o ausente = siempre */
+  vigenteDesde?: string | null
+  notas?: string | null
+  /** Última edición del importe (null si nunca se editó) */
+  actualizadoPor?: string | null
+  actualizadoAt?: string | null
 }
 
 /** Solicitud «Voy a pernoctar» de la app, revisada en Pruebas > Pernoctes (08 · S/40) */

@@ -296,3 +296,47 @@ describe('entradaDesdeOdoo', () => {
     expect(r.alertas.join(' ')).toMatch(/no está en la lista/)
   })
 })
+
+describe('tarifas por destino configurables', () => {
+  const tarifa = (over: Partial<TarifaAprobada>): TarifaAprobada => ({
+    id: 'cfg', zona: 'Provincia', distrito: 'Huaral', producto: 'DES', monto: 160, aprobadoPor: 'Admin', aprobadoAt: '2026-11-30T10:00:00Z', ...over,
+  })
+  const provincia = (distrito = 'Huaral'): EntradaMotor => ({ ...caso('S90032'), destino: { distrito, acreditado: true, fuente: 'x' } })
+
+  it('Provincia con destino nuevo → revisión con propuesta sin importe (se define a mano)', () => {
+    const r = simularTarifa(provincia())
+    expect(r).toMatchObject({ estado: 'requiere_revision', total: null, propuesta: { zona: 'Provincia', distrito: 'Huaral', producto: 'DES', monto: null, fecha: '2026-11-23' } })
+    expect(r.motivos[0]).toMatch(/Zona 0/)
+  })
+
+  it('Provincia con tarifa configurada → simula y se reutiliza (sin tildes ni mayúsculas)', () => {
+    const r = simularTarifa(provincia('HUARAL'), [tarifa({})])
+    expect(r).toMatchObject({ estado: 'simulado', total: 160, ruleIds: ['PROV-HUARAL-DES'], propuesta: null })
+    // Es por producto: contenedor sigue sin tarifa
+    expect(simularTarifa({ ...provincia(), tipoServicio: 'Importación', modalidad: 'Contenedor 40', principal: caso('S91111').principal }, [tarifa({})]))
+      .toMatchObject({ estado: 'requiere_revision', propuesta: { producto: 'GEN', monto: null } })
+  })
+
+  it('vigencia: no se aplica a servicios anteriores a «vigente desde»', () => {
+    expect(simularTarifa(provincia(), [tarifa({ vigenteDesde: '2026-11-24' })]).estado).toBe('requiere_revision')
+    expect(simularTarifa(provincia(), [tarifa({ vigenteDesde: '2026-11-23' })]).total).toBe(160)
+  })
+
+  it('distrito nuevo con importe distinto al de la zona', () => {
+    const r = simularTarifa(caso('S90024'), [tarifa({ zona: 'Zona 7', distrito: 'Pachacámac', producto: 'GEN', monto: 120 })])
+    expect(r).toMatchObject({ estado: 'simulado', total: 120, ruleIds: ['Z7-PACHACAMAC-GEN'] })
+  })
+
+  it('editar un distrito del Excel reemplaza su importe solo para ese producto', () => {
+    const cfg = [tarifa({ zona: 'Zona 7', distrito: 'Lurín', producto: 'GEN', monto: 115 })]
+    const r = simularTarifa(caso('S91171'), cfg)
+    expect(r).toMatchObject({ estado: 'simulado', total: 115 })
+    expect(r.alertas[0]).toMatch(/reemplaza S\/100 del Excel/)
+    expect(simularTarifa(caso('S91172'), cfg).total).toBe(110)
+  })
+
+  it('la tarifa configurada exige hito operativo', () => {
+    const e = { ...provincia(), principal: { ...caso('S90032').principal, hito: null } }
+    expect(simularTarifa(e, [tarifa({})]).estado).toBe('requiere_revision')
+  })
+})

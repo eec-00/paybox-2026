@@ -4,14 +4,24 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { puedeVerModulo } from '@/lib/utils/modulos'
 import { REGLAS_ORDINARIAS, normalizar, productoDe } from '@/lib/pruebas/motorZonas'
 import type { TarifaAprobada } from '@/lib/pruebas/pagosConductores'
-import { COLUMNAS_TARIFA, aTarifa, type FilaTarifaDistrito } from '@/lib/pruebas/tarifasDistrito'
+import {
+  COLUMNAS_TARIFA, ZONAS_TARIFA, aTarifa, montoValido, type FilaTarifaDistrito,
+} from '@/lib/pruebas/tarifasDistrito'
 
-// Tarifas de distritos nuevos validadas por Administración (respuesta de
-// Margiory, nov. 2026, punto 5). Solo simulación: no paga ni escribe en Odoo.
-// POST valida la tarifa propuesta (la de la zona; no se aceptan otros importes:
-// una excepción de importe es otra decisión). DELETE la quita (solo admin).
+// Tarifas por destino configuradas en Paybox (módulo Pruebas · Pagos
+// conductores). Solo simulación: no paga ni escribe en Odoo.
+//
+// POST  crea o reemplaza la tarifa de un destino (zona + distrito + producto).
+//       Sin `monto` (o con el mismo importe de la zona) valida la tarifa de la
+//       zona: lo puede hacer cualquiera con acceso a Pruebas, como hasta ahora.
+//       Un importe distinto, un destino en Provincia o un distrito que ya tiene
+//       tarifa en el Excel es una decisión de importe: solo admin/developer.
+// PATCH edita importe, vigencia o notas de una tarifa (solo admin/developer).
+// DELETE la quita (solo admin/developer).
 
 const PRODUCTOS: TarifaAprobada['producto'][] = ['GEN', 'IMO', 'DES']
+const RE_FECHA = /^\d{4}-\d{2}-\d{2}$/
+const RE_UUID = /^[0-9a-f-]{36}$/i
 
 async function usuarioActual() {
   const supabase = await createClient()
@@ -30,8 +40,21 @@ async function usuarioActual() {
 }
 
 const mensaje = (err: unknown) => (err as { message?: string })?.message || String(err)
+const soloAdmin = (que: string) => NextResponse.json({ error: `Solo un administrador puede ${que}` }, { status: 403 })
 
-/** POST { zona, distrito, producto } → valida la tarifa de la zona para ese distrito */
+/** `vigenteDesde`: ausente → undefined (no cambia), null/'' → null (siempre), fecha válida → fecha */
+function leerVigencia(v: unknown): string | null | undefined | false {
+  if (v === undefined) return undefined
+  if (v === null || v === '') return null
+  return typeof v === 'string' && RE_FECHA.test(v) ? v : false
+}
+
+function leerNotas(v: unknown): string | null | undefined {
+  if (v === undefined) return undefined
+  return typeof v === 'string' && v.trim() ? v.trim().slice(0, 300) : null
+}
+
+/** POST { zona, distrito, producto, monto?, vigenteDesde?, notas? } */
 export async function POST(req: NextRequest) {
   try {
     const u = await usuarioActual()
@@ -39,27 +62,37 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json().catch(() => null) as Record<string, unknown> | null
     const zona = typeof body?.zona === 'string' ? body.zona.trim() : ''
-    const distrito = typeof body?.distrito === 'string' ? body.distrito.trim().slice(0, 120) : ''
+    const distrito = typeof body?.distrito === 'string' ? body.distrito.trim().replace(/\s+/g, ' ').slice(0, 120) : ''
     const producto = body?.producto as TarifaAprobada['producto']
-    if (!zona || !distrito || !PRODUCTOS.includes(producto)) {
+    const vigenteDesde = leerVigencia(body?.vigenteDesde)
+    const notas = leerNotas(body?.notas)
+    if (!(ZONAS_TARIFA as readonly string[]).includes(zona) || !distrito || !PRODUCTOS.includes(producto) || vigenteDesde === false) {
       return NextResponse.json({ error: 'Solicitud inválida' }, { status: 400 })
     }
 
     const clave = normalizar(distrito)
-    if (REGLAS_ORDINARIAS.some(r => [r.distrito, ...r.alias].some(n => normalizar(n) === clave))) {
-      return NextResponse.json({ error: `«${distrito}» ya tiene tarifa propia en el tarifario` }, { status: 400 })
-    }
     const deZona = REGLAS_ORDINARIAS.filter(r => r.zona === zona && productoDe(r) === producto)
-    const montos = Array.from(new Set(deZona.map(r => r.monto)))
-    if (montos.length !== 1) {
-      return NextResponse.json({ error: `${zona} no tiene una tarifa única para proponer` }, { status: 400 })
+    const montosZona = Array.from(new Set(deZona.map(r => r.monto)))
+    const montoZona = montosZona.length === 1 ? montosZona[0] : null
+    const enExcel = REGLAS_ORDINARIAS.some(r => [r.distrito, ...r.alias].some(n => normalizar(n) === clave))
+
+    let monto: number | null
+    if (body?.monto === undefined || body?.monto === null || body?.monto === '') {
+      monto = montoZona
+      if (monto === null) return NextResponse.json({ error: `${zona} no tiene una tarifa única: indica el importe` }, { status: 400 })
+    } else {
+      monto = montoValido(body.monto)
+      if (monto === null) return NextResponse.json({ error: 'Importe inválido' }, { status: 400 })
     }
+    if (!u.esAdmin && (monto !== montoZona || enExcel)) return soloAdmin('fijar un importe distinto al de la zona')
 
     const { data, error } = await createAdminClient()
       .from('pruebas_tarifas_distrito')
       .upsert({
-        zona, distrito, distrito_clave: clave, producto, monto: montos[0],
+        zona, distrito, distrito_clave: clave, producto, monto,
         aprobado_por: u.user.id, aprobado_por_nombre: u.nombre,
+        vigente_desde: vigenteDesde ?? null, notas: notas ?? null,
+        actualizado_por: null, actualizado_por_nombre: null, updated_at: null,
       }, { onConflict: 'zona,distrito_clave,producto' })
       .select(COLUMNAS_TARIFA)
       .single()
@@ -70,14 +103,51 @@ export async function POST(req: NextRequest) {
   }
 }
 
-/** DELETE ?id= → quita una validación (solo admin) */
+/** PATCH { id, monto?, vigenteDesde?, notas? } → edita una tarifa (solo admin) */
+export async function PATCH(req: NextRequest) {
+  try {
+    const u = await usuarioActual()
+    if ('error' in u) return u.error
+    if (!u.esAdmin) return soloAdmin('editar una tarifa')
+
+    const body = await req.json().catch(() => null) as Record<string, unknown> | null
+    const id = typeof body?.id === 'string' ? body.id : ''
+    const vigenteDesde = leerVigencia(body?.vigenteDesde)
+    const notas = leerNotas(body?.notas)
+    const monto = body?.monto === undefined ? undefined : montoValido(body.monto)
+    if (!RE_UUID.test(id) || vigenteDesde === false || monto === null) {
+      return NextResponse.json({ error: 'Solicitud inválida' }, { status: 400 })
+    }
+
+    const cambios: Record<string, unknown> = {
+      actualizado_por: u.user.id, actualizado_por_nombre: u.nombre, updated_at: new Date().toISOString(),
+    }
+    if (monto !== undefined) cambios.monto = monto
+    if (vigenteDesde !== undefined) cambios.vigente_desde = vigenteDesde
+    if (notas !== undefined) cambios.notas = notas
+
+    const { data, error } = await createAdminClient()
+      .from('pruebas_tarifas_distrito')
+      .update(cambios)
+      .eq('id', id)
+      .select(COLUMNAS_TARIFA)
+      .maybeSingle()
+    if (error) throw error
+    if (!data) return NextResponse.json({ error: 'Tarifa no encontrada' }, { status: 404 })
+    return NextResponse.json({ tarifa: aTarifa(data as FilaTarifaDistrito) })
+  } catch (err) {
+    return NextResponse.json({ error: mensaje(err) }, { status: 500 })
+  }
+}
+
+/** DELETE ?id= → quita una tarifa configurada (solo admin) */
 export async function DELETE(req: NextRequest) {
   try {
     const u = await usuarioActual()
     if ('error' in u) return u.error
-    if (!u.esAdmin) return NextResponse.json({ error: 'Solo un administrador puede quitar una tarifa validada' }, { status: 403 })
+    if (!u.esAdmin) return soloAdmin('quitar una tarifa configurada')
     const id = req.nextUrl.searchParams.get('id') || ''
-    if (!/^[0-9a-f-]{36}$/i.test(id)) return NextResponse.json({ error: 'Solicitud inválida' }, { status: 400 })
+    if (!RE_UUID.test(id)) return NextResponse.json({ error: 'Solicitud inválida' }, { status: 400 })
     const { error } = await createAdminClient().from('pruebas_tarifas_distrito').delete().eq('id', id)
     if (error) throw error
     return NextResponse.json({ ok: true })

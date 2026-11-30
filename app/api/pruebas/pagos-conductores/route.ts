@@ -10,7 +10,7 @@ import { fechaLima, registrosPorStep, sumarDias, tiemposHitos } from '@/lib/serv
 import { consultarSerieTcSbs, tipoCambioDelDia } from '@/lib/pruebas/tipoCambioSbs'
 import { CAMPO_FECHA_DEVOLUCION, citaDevolucionMin } from '@/lib/servicios/citas'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { COLUMNAS_TARIFA, aTarifa, type FilaTarifaDistrito } from '@/lib/pruebas/tarifasDistrito'
+import { leerTarifas } from '@/lib/pruebas/tarifasDistrito'
 import { createClient } from '@/lib/supabase/server'
 import { puedeVerModulo } from '@/lib/utils/modulos'
 
@@ -314,11 +314,9 @@ export async function GET(request: Request) {
       for (const g of gastos) if (g.moneda === 'dolares') g.tipoCambio = tipoCambioDelDia(serie, g.fecha)
     }
 
-    // Tarifas de distritos nuevos ya validadas por Administración (motorZonas.ts).
+    // Tarifas por destino configuradas en Paybox (motorZonas.ts).
     // Si la tabla todavía no existe, el motor sigue sin ellas (todo queda en propuesta).
-    const { data: tarifasRaw, error: tarifasError } = await admin.from('pruebas_tarifas_distrito').select(COLUMNAS_TARIFA)
-    if (tarifasError) console.error('pruebas_tarifas_distrito:', tarifasError.message)
-    const tarifasAprobadas = ((tarifasRaw ?? []) as FilaTarifaDistrito[]).map(aTarifa)
+    const tarifasAprobadas = await leerTarifas(admin)
 
     // 08 · Pernocte: solicitudes de la app por noche de la semana (las anuladas no cuentan).
     // Si la tabla todavía no existe, la simulación sigue sin pernoctes.
