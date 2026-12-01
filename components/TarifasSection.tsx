@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { REGLAS_ORDINARIAS, entradaDesdeOdoo, normalizar, productoDe, simularTarifa, type PropuestaTarifa } from '@/lib/pruebas/motorZonas'
 import { servicioCodigo, toDateStr, type DevolucionPago, type ServicioPago, type TarifaAprobada } from '@/lib/pruebas/pagosConductores'
 import { ZONAS_TARIFA } from '@/lib/pruebas/tarifasDistrito'
+import { MotorZonasPanel } from '@/components/MotorZonasPanel'
 import {
   PRODUCTOS, PRODUCTO_CORTO, TarifaDialog, fechaDMY, precioAEditar, soles, type PrecioAEditar, type Producto,
 } from '@/components/TarifaDialog'
@@ -318,6 +319,13 @@ export function TarifasSection() {
         Las rutas especiales de varios tramos (ej. Callao – Chancay – Lurín) y el contrato Crosland siguen las reglas del
         tarifario y no se editan aquí.
       </p>
+
+      <MotorZonasPanel
+        servicios={servicios}
+        devoluciones={devoluciones}
+        aprobadas={tarifas}
+        onAprobadas={setTarifas}
+      />
 
       <TarifaDialog editar={editar} onClose={() => setEditar(null)} onCambio={onCambio} />
     </div>

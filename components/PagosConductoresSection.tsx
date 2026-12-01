@@ -19,7 +19,7 @@ import {
 } from '@/lib/pruebas/adicionalesConductores'
 import { VERSION_TARIFARIO, entradaDesdeOdoo, simularTarifa, type LineaMotor, type PropuestaTarifa } from '@/lib/pruebas/motorZonas'
 import { ErrorCarga } from '@/components/ui/alert'
-import { BotonPonerPrecio, MotorZonasPanel } from '@/components/MotorZonasPanel'
+import { BotonPonerPrecio } from '@/components/MotorZonasPanel'
 import { TarifaDialog, precioAEditar, type PrecioAEditar } from '@/components/TarifaDialog'
 
 const VERSION_NUEVAS = VIGENCIA_REGLAS_NOV.split('-').reverse().join('/')
@@ -178,19 +178,6 @@ export function PagosConductoresSection() {
         }
       />
 
-      <div className="flex items-start gap-2.5 bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded-xl text-sm">
-        <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-        <p>
-          <strong>Simulación, no pago.</strong> Tarifa base según la ficha de ejecución y el {VERSION_TARIFARIO};
-          adicionales según las Reglas de liquidación de conductores (guía piloto v1.0), con las definiciones de Margiory
-          del 10/11/2026 (vigencia desde enero 2026, I09 en Crosland nocturno). Desde el {VERSION_NUEVAS} rigen
-          sus respuestas de noviembre: cena por hora real de devolución, cena extraordinaria por retiro antes de las 06:00, Zona 4
-          unificada en S/ 90 y tarifa de zona para distritos nuevos; lo anterior conserva las reglas previas. «Requiere revisión» no suma al total: falta un dato o una decisión. Los tramos y
-          adicionales se acreditan con los hitos que marca el conductor en la app, nunca con «Servicio finalizado».
-          No se pagan, descuentan ni sincronizan con Odoo.
-        </p>
-      </div>
-
       <div className="flex items-center gap-2 flex-wrap">
         <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => moverSemana(-7)} aria-label="Semana anterior">
           <ChevronLeft className="h-4 w-4" />
@@ -234,13 +221,6 @@ export function PagosConductoresSection() {
       </div>
 
       {error && <ErrorCarga titulo="No se pudo cargar la semana" mensaje={error} onRetry={() => fetchData(semana)} />}
-
-      <MotorZonasPanel
-        servicios={visibles}
-        devoluciones={devoluciones}
-        aprobadas={tarifasAprobadas}
-        onAprobadas={setTarifasAprobadas}
-      />
 
       <div className="rounded-xl border overflow-x-auto">
         <Table>

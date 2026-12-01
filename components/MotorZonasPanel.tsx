@@ -1,6 +1,5 @@
 'use client'
 
-import Link from 'next/link'
 import { Fragment, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, Info, Tag } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -151,7 +150,7 @@ interface PanelProps {
 }
 
 export function MotorZonasPanel({ servicios, devoluciones, aprobadas, onAprobadas }: PanelProps) {
-  const [abierto, setAbierto] = useState(true)
+  const [abierto, setAbierto] = useState(false)
   const [verSemana, setVerSemana] = useState(false)
   const [editar, setEditar] = useState<PrecioAEditar | null>(null)
   const ponerPrecio = (p: PropuestaTarifa) => setEditar(precioAEditar(p.zona, p.distrito, p.producto, aprobadas, p.fecha, p.almacenId, p.almacen))
@@ -208,14 +207,6 @@ export function MotorZonasPanel({ servicios, devoluciones, aprobadas, onAprobada
             </div>
           ))}
 
-          <div className="mx-4 flex flex-wrap items-center gap-2 rounded-lg border bg-background/60 px-3 py-2 text-xs">
-            <Tag className="h-4 w-4 text-primary" />
-            <span>
-              {aprobadas.length} precio{aprobadas.length === 1 ? '' : 's'} por destino configurado{aprobadas.length === 1 ? '' : 's'} en Paybox.
-            </span>
-            <Link href="/pruebas/tarifas" className="ml-auto font-semibold text-primary hover:underline">Ver y editar tarifas →</Link>
-          </div>
-
           <div className="overflow-x-auto">
             <button
               type="button"
@@ -224,7 +215,7 @@ export function MotorZonasPanel({ servicios, devoluciones, aprobadas, onAprobada
               className="flex items-center gap-1.5 px-4 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
             >
               <ChevronDown className={`h-3.5 w-3.5 transition-transform ${verSemana ? '' : '-rotate-90'}`} />
-              Servicios reales de la semana ({reales.length}) · {simulados} simulados
+              Servicios reales del periodo ({reales.length}) · {simulados} simulados
             </button>
             {verSemana && (
               <>
@@ -237,7 +228,7 @@ export function MotorZonasPanel({ servicios, devoluciones, aprobadas, onAprobada
                 </p>
                 {reales.length > 0
                   ? <TablaResultados filas={reales} onPonerPrecio={ponerPrecio} />
-                  : <p className="px-4 py-4 text-sm text-muted-foreground">Sin servicios en la semana.</p>}
+                  : <p className="px-4 py-4 text-sm text-muted-foreground">Sin servicios en el periodo.</p>}
               </>
             )}
           </div>
