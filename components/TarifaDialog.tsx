@@ -97,11 +97,12 @@ export function TarifaDialog({ editar, onClose, onCambio }: Props) {
     }
     const inicial = editar.actual?.monto ?? editar.sugerido ?? editar.excel
     setMontos({ GEN: '', IMO: '', DES: '', [editar.producto]: inicial === null ? '' : String(inicial) })
-    // Cambiar un precio que ya existía rige desde hoy (no toca lo ya liquidado);
+    // Precio ya guardado: se abre con lo que tiene (todos o desde su fecha).
+    // Reemplazar un precio del tarifario rige desde hoy (no toca lo ya liquidado);
     // un destino que no tenía precio aplica a todos sus servicios.
     const vig = editar.actual?.vigenteDesde ?? null
-    const yaTenia = editar.actual !== null || editar.excel !== null
-    setAlcance(vig || yaTenia ? 'desde' : 'todos')
+    if (editar.actual) setAlcance(vig ? 'desde' : 'todos')
+    else setAlcance(editar.excel !== null ? 'desde' : 'todos')
     setDesde(vig ?? (editar.excel !== null && !editar.actual ? hoyLima() : editar.fechaServicio ?? hoyLima()))
     setNota(editar.actual?.notas ?? '')
     setSoloAlmacen(true)

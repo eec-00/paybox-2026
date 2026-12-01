@@ -23,7 +23,8 @@ export function crearDb(over: Partial<DbFalsa> = {}): DbFalsa {
 }
 
 class Consulta implements PromiseLike<Respuesta> {
-  private op: 'select' | 'insert' | 'update' | 'delete' = 'select'
+  private op: 'select' | 'insert' | 'update' | 'delete' | 'upsert' = 'select'
+  private conflicto: string[] = []
   private devuelve = false
   private valores: Fila = {}
   private filtros: ((f: Fila) => boolean)[] = []
@@ -35,6 +36,9 @@ class Consulta implements PromiseLike<Respuesta> {
   select() { if (this.op === 'select') return this; this.devuelve = true; return this }
   insert(valores: Fila) { this.op = 'insert'; this.valores = valores; return this }
   update(valores: Fila) { this.op = 'update'; this.valores = valores; return this }
+  upsert(valores: Fila, opts?: { onConflict?: string }) {
+    this.op = 'upsert'; this.valores = valores; this.conflicto = (opts?.onConflict ?? 'id').split(','); return this
+  }
   delete() { this.op = 'delete'; return this }
   eq(k: string, v: unknown) { this.filtros.push(f => f[k] === v); return this }
   /** Solo cubre `.not(columna, 'is', null)` */
@@ -64,10 +68,17 @@ class Consulta implements PromiseLike<Respuesta> {
       this.filas().push(fila)
       return { data: this.modo === 'lista' ? [fila] : fila, error: null }
     }
+    if (this.op === 'upsert') {
+      const previa = this.filas().find(f => this.conflicto.every(k => f[k] === this.valores[k]))
+      if (previa) Object.assign(previa, this.valores)
+      const fila = previa ?? { id: `auto-${this.filas().length + 1}`, ...this.valores }
+      if (!previa) this.filas().push(fila)
+      return { data: this.modo === 'lista' ? [fila] : fila, error: null }
+    }
     if (this.op === 'update') {
       const filas = coinciden()
       filas.forEach(f => Object.assign(f, this.valores))
-      return { data: filas, error: null }
+      return { data: this.modo === 'lista' ? filas : filas[0] ?? null, error: null }
     }
     if (this.op === 'delete') {
       const filas = coinciden()
