@@ -335,9 +335,11 @@ describe('tarifas por destino configurables', () => {
     expect(simularTarifa(caso('S91172'), cfg).total).toBe(110)
   })
 
-  it('la tarifa configurada exige hito operativo', () => {
+  it('la tarifa configurada exige hito operativo; el motivo dice el precio y qué marca falta', () => {
     const e = { ...provincia(), principal: { ...caso('S90032').principal, hito: null } }
-    expect(simularTarifa(e, [tarifa({})]).estado).toBe('requiere_revision')
+    const r = simularTarifa(e, [tarifa({})])
+    expect(r).toMatchObject({ estado: 'requiere_revision', total: null })
+    expect(r.motivos[0]).toMatch(/Precio S\/160 \(Huaral\) listo.*«Fin descarga» o «Salida destino»/)
   })
 })
 

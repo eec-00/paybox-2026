@@ -473,6 +473,20 @@ const idConfigurada = (zona: string, distrito: string, producto: string, almacen
 
 const fechaCorta = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/')
 
+/** Marcas de la app que acreditan el tramo principal, en palabras del usuario */
+const MARCA_TRAMO: Record<string, string> = {
+  Despacho: '«Fin descarga» o «Salida destino»',
+  Importación: '«Fin descarga» o «Salida del cliente»',
+  Exportación: '«Entrega contenedor lleno»',
+  'Traslado Interno': 'el fin de la operación en el punto B',
+}
+
+/** Motivo de revisión cuando el precio ya está pero falta el hito del conductor */
+function motivoSinHito(e: EntradaMotor, precio: number, destino: string): string {
+  const marca = MARCA_TRAMO[e.tipoServicio ?? ''] ?? 'el hito que acredita el tramo'
+  return `Precio S/${precio} (${destino}) listo, pero no se suma: el conductor no marcó ${marca} en la app (el cierre administrativo no cuenta)`
+}
+
 /** Destino con tarifa configurada en Paybox: se usa ese importe (prima sobre el Excel) */
 function simularConfigurada(c: Corrida, distrito: string, t: TarifaAprobada, excel: Regla | null): ResultadoMotor {
   const e = c.e
@@ -482,7 +496,7 @@ function simularConfigurada(c: Corrida, distrito: string, t: TarifaAprobada, exc
   c.paso('B', true, `«${distrito}» con tarifa configurada en Paybox: S/${t.monto}${quien ? ` (${quien})` : ''}${t.vigenteDesde ? ` · vigente desde ${fechaCorta(t.vigenteDesde)}` : ''}`)
   if (!e.principal.hito) {
     c.paso('B', false, 'Tramo sin hito operativo marcado')
-    return c.revision(['Tramo del conductor sin hito operativo acreditado (el cierre administrativo no cuenta)'])
+    return c.revision([motivoSinHito(e, t.monto, t.almacenId && t.almacen ? t.almacen : distrito)])
   }
   c.paso('B', true, `Tramo acreditado por ${e.principal.hito.codigo} ${e.principal.hito.momento}`)
   const fecha = t.actualizadoAt ?? t.aprobadoAt
@@ -623,7 +637,7 @@ export function simularTarifa(e: EntradaMotor, aprobadas: TarifaAprobada[] = [])
   }
   if (!e.principal.hito) {
     c.paso('B', false, 'Tramo sin hito operativo marcado')
-    return c.revision(['Tramo del conductor sin hito operativo acreditado (el cierre administrativo no cuenta)'])
+    return c.revision([motivoSinHito(e, montoVigente(regla, e.fecha), regla.distrito)])
   }
   c.paso('B', true, `Tramo acreditado por ${e.principal.hito.codigo} ${e.principal.hito.momento}`)
 
@@ -682,7 +696,7 @@ function simularRuta(c: Corrida, itinerario: string): ResultadoMotor {
   }
   if (!e.principal.hito) {
     c.paso('B', false, 'Ruta sin hito operativo marcado')
-    return c.revision(['Tramo del conductor sin hito operativo acreditado'])
+    return c.revision([motivoSinHito(e, r.monto, `ruta ${r.ruta}`)])
   }
   c.paso('B', true, `${r.id} ${r.ruta} · ${r.concepto}`)
   c.alertas.push(`${r.estadoFuente}. ${ALERTA_VIGENCIA}`)
