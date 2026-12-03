@@ -15,6 +15,7 @@ import {
   Clock,
   ChevronRight,
   MapPin,
+  Wallet,
 } from 'lucide-react'
 
 interface NavItem {
@@ -31,6 +32,12 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Mis Servicios',
     description: 'Servicios asignados por mes',
     icon: Truck,
+  },
+  {
+    href: '/conductor/ganancias',
+    label: 'Mis Ganancias',
+    description: 'Tu pago de la semana',
+    icon: Wallet,
   },
   {
     href: '/conductor/asistencia',

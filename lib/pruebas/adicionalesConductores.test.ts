@@ -432,3 +432,68 @@ describe('Reglas nuevas (desde VIGENCIA_REGLAS_NOV)', () => {
     })
   })
 })
+
+describe('14 · Sábado fuera de horario (Rosario, 01/12/2026)', () => {
+  const SAB = '2026-11-21'
+  const sab = (extra: Record<string, number | null>, over: Partial<ServicioPago> = {}) =>
+    servicio({ fecha: SAB, horas: completo(extra), ...over })
+
+  it('termina antes de las 14:00 → nada', () => {
+    expect(de(calc([sab({ llegada_devolucion: H(12), ingreso_devolucion: H(12, 30), contenedor_devuelto: H(13, 50) })]), 'sabado')).toHaveLength(0)
+  })
+
+  it('pasa de las 14:00 y termina antes de las 19:00 → S/20', () => {
+    const [s] = de(calc([sab({ contenedor_devuelto: H(15) })]), 'sabado')
+    expect(s).toMatchObject({ estado: 'simulado', monto: 20, fecha: SAB })
+  })
+
+  it('desde las 19:00 → S/30 y reemplaza a la cena de ese día', () => {
+    const lista = calc([sab({ llegada_devolucion: H(19), ingreso_devolucion: H(19, 20), contenedor_devuelto: H(20) })])
+    expect(de(lista, 'sabado')[0]).toMatchObject({ estado: 'simulado', monto: 30 })
+    expect(de(lista, 'cena')).toHaveLength(0)
+    expect(totalAdicionales(lista.filter(a => a.concepto !== 'maquina'))).toBe(30)
+  })
+
+  it('pasa de las 22:00 → noche con cena, queda en revisión', () => {
+    const [s] = de(calc([sab({ llegada_devolucion: H(21), ingreso_devolucion: H(22), contenedor_devuelto: H(22, 30) })]), 'sabado')
+    expect(s).toMatchObject({ estado: 'requiere_revision', monto: null })
+  })
+
+  it('cuenta el último servicio del día, uno solo por sábado', () => {
+    const lista = de(calc([sab({}), sab({ contenedor_devuelto: H(18) })]), 'sabado')
+    expect(lista).toHaveLength(1)
+    expect(lista[0]).toMatchObject({ monto: 20 })
+    expect(lista[0].servicioIds).toHaveLength(2)
+  })
+
+  it('el cierre «Servicio finalizado» tarde no cuenta', () => {
+    expect(de(calc([sab({ llegada_devolucion: H(12), ingreso_devolucion: H(12, 30), contenedor_devuelto: H(13), servicio_finalizado: H(21) })]), 'sabado')).toHaveLength(0)
+  })
+
+  it('un día que no es sábado no aplica', () => {
+    expect(de(calc([servicio({ fecha: '2026-11-23', horas: completo({ contenedor_devuelto: H(18) }) })]), 'sabado')).toHaveLength(0)
+  })
+
+  it('antes de la vigencia de las reglas nuevas no aplica', () => {
+    expect(de(calc([servicio({ fecha: '2026-11-07', horas: completo({ contenedor_devuelto: H(18) }) })]), 'sabado')).toHaveLength(0)
+  })
+
+  it('la devolución de vacío de otro conductor también marca su hora de fin', () => {
+    const padre = servicio({ fecha: SAB, conductorId: 2, conductor: 'B', devolucionOtroConductor: true, horas: completo({ contenedor_devuelto: null }) })
+    const propio = sab({ llegada_devolucion: H(11), ingreso_devolucion: H(11, 30), contenedor_devuelto: H(12) })
+    const dev: DevolucionPago = {
+      id: 900, name: 'Devolución', etapa: null, conductorId: 1, conductor: 'A', almacen: 'Depósito', fecha: SAB, devueltoMin: H(16),
+      padreId: padre.id, padreName: padre.name, padreConductorId: 2, padreConductor: 'B',
+    }
+    const [s] = de(calcularAdicionales({
+      servicios: [propio], devoluciones: [dev], todos: [propio, padre], conductorId: 1, asistencias: [], gastos: [],
+    }), 'sabado')
+    expect(s).toMatchObject({ estado: 'simulado', monto: 20 })
+  })
+
+  it('con cena extraordinaria (ADHT) el mismo sábado queda en revisión', () => {
+    const lista = calc([sab({ salida_almacen_retiro: H(5), llegada_devolucion: H(17), ingreso_devolucion: H(17, 30), contenedor_devuelto: H(18) })])
+    expect(de(lista, 'adht')[0]).toMatchObject({ estado: 'simulado' })
+    expect(de(lista, 'sabado')[0]).toMatchObject({ estado: 'requiere_revision', monto: null })
+  })
+})

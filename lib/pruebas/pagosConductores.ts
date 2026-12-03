@@ -169,6 +169,17 @@ export interface PernoctePago {
   evidencias: number
 }
 
+/** Todo lo que necesita la liquidación de una semana (tarifa base y adicionales) */
+export interface DatosPagoSemana {
+  servicios: ServicioPago[]
+  devoluciones: DevolucionPago[]
+  asistencias: AsistenciaPago[]
+  gastos: GastoPago[]
+  tarifasAprobadas: TarifaAprobada[]
+  pernoctes: PernoctePago[]
+  rango: { start: string; end: string }
+}
+
 /** Nombre del atributo en Odoo → clave en AtributosServicio */
 export const ATRIBUTOS_ODOO: Record<string, keyof AtributosServicio> = {
   'Tipo de Servicio': 'tipoServicio',

@@ -7,7 +7,7 @@ import {
   Truck, Clock, Building2, RefreshCw, PackageSearch,
   Play, CheckCircle2, SkipForward, ArrowLeft,
   FileText, Download, Loader2, AlertCircle,
-  Receipt, Plus, Trash2, Camera, X, MapPin,
+  Receipt, Plus, Trash2, Camera, X, MapPin, Wallet,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import {
@@ -427,6 +427,19 @@ export default function ConductorServiciosPage() {
   const [newGasto, setNewGasto] = useState<NewGastoForm>(EMPTY_GASTO)
   const [servicioGastosMap, setServicioGastosMap] = useState<Record<number, GastoExistente[]>>({})
   const [loadingGastosMap, setLoadingGastosMap] = useState<Record<number, boolean>>({})
+
+  // Cuánto gana al completar cada servicio pendiente de la semana (Mis ganancias).
+  // Es solo informativo: si falla, la tarjeta simplemente no lo muestra.
+  const [estimados, setEstimados] = useState<Record<number, number | null>>({})
+  useEffect(() => {
+    fetch('/api/conductor/ganancias')
+      .then(r => r.ok ? r.json() : null)
+      .then((d: { pendientes?: { taskId: number; monto: number | null }[] } | null) => {
+        if (!d?.pendientes) return
+        setEstimados(Object.fromEntries(d.pendientes.map(p => [p.taskId, p.monto])))
+      })
+      .catch(() => {})
+  }, [])
 
   const fetchServicios = useCallback(async (month: string, silent = false) => {
     if (!silent) {
@@ -1739,6 +1752,12 @@ export default function ConductorServiciosPage() {
                     <Play className="h-4 w-4" />
                     {otherInProgress ? 'Otro servicio en curso' : 'Iniciar servicio'}
                   </button>
+                )}
+                {typeof estimados[task.id] === 'number' && (
+                  <p className="mt-2 flex items-center justify-center gap-1.5 text-xs text-gray-500">
+                    <Wallet className="h-3.5 w-3.5 text-[#f5a623]" />
+                    Ganas <span className="font-bold text-[#1a2332] tabular-nums">S/ {estimados[task.id]!.toFixed(2)}</span> si completas todo el servicio
+                  </p>
                 )}
               </div>
             )}

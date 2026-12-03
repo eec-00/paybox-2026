@@ -8,7 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   RefreshCw, Wallet, ChevronLeft, ChevronRight, ChevronDown, AlertTriangle, Loader2, Info, ExternalLink, AlarmClock,
-  Trophy, UtensilsCrossed, Moon, Undo2, MapPin, Truck, Gauge, Receipt, PackageX,
+  Trophy, UtensilsCrossed, Moon, Undo2, MapPin, Truck, Gauge, Receipt, PackageX, CalendarClock,
 } from 'lucide-react'
 import {
   VIGENCIA_REGLAS_NOV, rangoSemanaPago, sabadoDe, servicioCodigo,
@@ -428,6 +428,7 @@ const CONCEPTO_ESTILO: Record<Adicional['concepto'], EstiloConcepto> = {
   viatico: { icon: MapPin, soft: 'bg-amber-100 text-amber-800', text: 'text-amber-800', highlight: 'border-amber-400 bg-amber-50', solid: 'bg-amber-500', solidSoft: 'bg-amber-200' },
   gasto: { icon: Receipt, soft: 'bg-cyan-100 text-cyan-700', text: 'text-cyan-700', highlight: 'border-cyan-400 bg-cyan-50', solid: 'bg-cyan-500', solidSoft: 'bg-cyan-200' },
   no_devolucion: { icon: PackageX, soft: 'bg-red-100 text-red-700', text: 'text-red-700', highlight: 'border-red-400 bg-red-50', solid: 'bg-red-500', solidSoft: 'bg-red-200' },
+  sabado: { icon: CalendarClock, soft: 'bg-fuchsia-100 text-fuchsia-700', text: 'text-fuchsia-700', highlight: 'border-fuchsia-400 bg-fuchsia-50', solid: 'bg-fuchsia-500', solidSoft: 'bg-fuchsia-200' },
 }
 
 function duracion(min: number): string {

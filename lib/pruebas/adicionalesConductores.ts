@@ -46,6 +46,7 @@ export type ConceptoAdicional =
   | 'viatico'
   | 'gasto'
   | 'no_devolucion'
+  | 'sabado'
 
 export type EstadoAdicional = 'simulado' | 'requiere_revision' | 'pagado'
 
@@ -63,6 +64,7 @@ export const CONCEPTO_LABEL: Record<ConceptoAdicional, string> = {
   viatico: '11 · Viático provincia',
   gasto: '12 · Gasto reembolsable',
   no_devolucion: '13 · No devolución',
+  sabado: '14 · Sábado fuera de horario',
 }
 
 export interface Adicional {
@@ -109,6 +111,7 @@ export const REGLAS: Record<ConceptoAdicional, string> = {
   viatico: 'Guía §3.11 · S/35. Despacho a provincia con D06/D07/D08/D11, destino físico Odoo, autorización previa y comprobante. Excluye Chancay. D07 solo no activa el viático.',
   gasto: 'Guía §3.12 · Importe realmente sustentado en el módulo Gastos de la app (comprobante). Diferenciar pendiente y pagado; no abonar dos veces lo ya desembolsado. Gastos en dólares: tipo de cambio venta de la SBS del día del gasto (Rosario, 12/11/2026), serie PD04640PD del BCRP; fin de semana o feriado: el último publicado.',
   no_devolucion: 'Guía §3.13 · Incidencia. Ausencia de I12 no prueba por sí sola la falta de devolución; Operaciones puede acreditarla. Descuento histórico S/20: PROHIBIDO AUTOMATIZAR.',
+  sabado: 'Rosario, reunión del 01/12/2026 · Los sábados la jornada normal termina a las 14:00. Si el último hito operativo del día (de todos sus servicios y devoluciones, sin contar el cierre «Servicio finalizado») pasa de las 14:00 y es antes de las 19:00: S/20. Desde las 19:00: S/30 (reemplaza a la cena de S/20 de ese día). Si pasa de las 22:00 se paga como noche con cena: monto por definir, queda en revisión. Uno por sábado.',
 }
 
 const ETAPA_FINALIZADA = 'Servicio Finalizado'
@@ -116,6 +119,7 @@ const MIN_19 = 19 * 60
 const MIN_17 = 17 * 60
 const MIN_06 = 6 * 60
 const MIN_22 = 22 * 60
+const MIN_14 = 14 * 60
 const MIN_24 = 24 * 60
 const CITA_0300 = 3 * 60
 const MAQUINA_DIA = 5
@@ -551,6 +555,68 @@ function noDevolucionDe(s: ServicioPago, devoluciones: DevolucionPago[]): Adicio
   }, 'Incidencia: Operaciones debe acreditar la devolución. No se descuenta')
 }
 
+// ── 14 · Sábado fuera de horario ──────────────────────────────────────
+
+/** ¿La fecha (YYYY-MM-DD) cae sábado? */
+export function esSabado(fecha: string | false | null | undefined): boolean {
+  if (!fecha) return false
+  const [y, m, d] = fecha.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay() === 6
+}
+
+/** Último hito operativo de un servicio (sin «Servicio finalizado»), con su etiqueta */
+function ultimoHito(s: ServicioPago): { key: string; label: string; min: number } | null {
+  let ultimo: { key: string; label: string; min: number } | null = null
+  for (const h of s.horarios.linea) {
+    if (h.key === 'servicio_finalizado' || h.min === null) continue
+    if (!ultimo || h.min > ultimo.min) ultimo = { key: h.key, label: h.label, min: h.min }
+  }
+  return ultimo
+}
+
+/**
+ * Sábados (Rosario, 01/12/2026): la jornada termina a las 14:00. Se mira a qué
+ * hora terminó el conductor ese sábado (el mayor hito operativo de sus
+ * servicios y de las devoluciones de vacío que hizo para otros).
+ */
+function sabadosDe(servicios: ServicioPago[], devoluciones: DevolucionPago[], conductorId: number): Adicional[] {
+  const porDia = new Map<string, { min: number; detalle: string; servicio: string; ids: number[]; claves: string[] }>()
+  const anotar = (fecha: string, min: number, detalle: string, servicio: string, sid: number, clave: string | null) => {
+    const actual = porDia.get(fecha)
+    const ids = Array.from(new Set([...(actual?.ids ?? []), sid]))
+    if (!actual || min > actual.min) porDia.set(fecha, { min, detalle, servicio, ids, claves: clave ? [clave] : [] })
+    else actual.ids = ids
+  }
+  for (const s of servicios) {
+    if (!s.fecha || !esSabado(s.fecha) || !reglasNuevas(s.fecha)) continue
+    const u = ultimoHito(s)
+    if (!u) continue
+    anotar(s.fecha, u.min, `${servicioCodigo(s.name)} · último hito: ${u.label} ${horaLabel(u.min)}${conUbicacion(s, u.key) ? '' : ' (sin ubicación)'}`,
+      servicioCodigo(s.name), s.id, u.key)
+  }
+  for (const d of devoluciones) {
+    if (d.conductorId !== conductorId || d.conductorId === d.padreConductorId) continue
+    if (!d.fecha || !esSabado(d.fecha) || !reglasNuevas(d.fecha) || d.devueltoMin === null) continue
+    anotar(d.fecha, d.devueltoMin, `Devolución de vacío de ${servicioCodigo(d.padreName)} · I12 ${horaLabel(d.devueltoMin)}`,
+      servicioCodigo(d.padreName), d.padreId, null)
+  }
+
+  const out: Adicional[] = []
+  for (const [fecha, dia] of Array.from(porDia.entries())) {
+    if (dia.min <= MIN_14) continue
+    const tramo = dia.min > MIN_22 ? 'noche' : dia.min >= MIN_19 ? 'tarde' : 'mediodia'
+    const base = {
+      concepto: 'sabado' as const, fecha, servicio: dia.servicio, regla: REGLAS.sabado,
+      detalle: `Sábado · terminó ${horaLabel(dia.min)} · ${dia.detalle}`, hitos: ['Último hito'],
+      servicioIds: dia.ids, claves: dia.claves,
+      umbral: tramo === 'noche' ? { min: MIN_22, label: 'Después de 22:00' } : tramo === 'tarde' ? { min: MIN_19, label: 'Desde 19:00' } : { min: MIN_14, label: 'Después de 14:00' },
+    }
+    if (tramo === 'noche') out.push(rev(base, 'Terminó después de las 22:00: se paga como noche con cena y falta definir el monto'))
+    else out.push(sim({ ...base, monto: tramo === 'tarde' ? 30 : 20 }))
+  }
+  return out
+}
+
 // ── Consolidado por conductor ───────────────────────────────────────────
 
 export interface EntradaAdicionales {
@@ -570,7 +636,7 @@ export interface EntradaAdicionales {
 
 const ORDEN: ConceptoAdicional[] = [
   'cena', 'adht', 'crosland_nocturno', 'crosland_medianoche', 'tdc', 'retiro_0300', 'pernocte',
-  'maquina', 'bono', 'viatico', 'gasto', 'no_devolucion',
+  'sabado', 'maquina', 'bono', 'viatico', 'gasto', 'no_devolucion',
 ]
 
 export function calcularAdicionales(e: EntradaAdicionales): Adicional[] {
@@ -618,6 +684,24 @@ export function calcularAdicionales(e: EntradaAdicionales): Adicional[] {
       const yaCena = out.some(x => (x.concepto === 'cena' || x.concepto === 'adht') && x.estado === 'simulado' && x.fecha === c.fecha)
       out.push(yaCena && c.estado === 'simulado' ? { ...c, monto: null, estado: 'requiere_revision', motivo: 'Ya tiene cena ese día' } : c)
     }
+  }
+
+  // 14 · Sábado fuera de horario: uno por sábado. Desde las 19:00 (S/30)
+  // reemplaza a la cena de S/20 de ese día; con cena extraordinaria (ADHT) o
+  // Crosland nocturno ese mismo día no se suma sin que alguien lo mire.
+  for (const sab of sabadosDe(e.servicios, e.devoluciones, e.conductorId)) {
+    const choca = out.find(x => (x.concepto === 'adht' || x.concepto === 'crosland_nocturno' || x.concepto === 'crosland_medianoche')
+      && x.estado === 'simulado' && x.fecha === sab.fecha)
+    if (choca && sab.estado === 'simulado') {
+      out.push({ ...sab, monto: null, estado: 'requiere_revision', motivo: `Ese sábado ya tiene ${CONCEPTO_LABEL[choca.concepto].replace(/^\d+ · /, '')}: falta definir si se suman` })
+      continue
+    }
+    if (sab.estado === 'simulado' && sab.monto === 30) {
+      for (let i = out.length - 1; i >= 0; i--) {
+        if (out[i].concepto === 'cena' && out[i].estado === 'simulado' && out[i].fecha === sab.fecha) out.splice(i, 1)
+      }
+    }
+    out.push(sab)
   }
 
   // Máquina: día con servicio realmente asignado, finalizado o no (guía §3.09)
