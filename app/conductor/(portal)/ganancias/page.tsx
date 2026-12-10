@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import {
-  ChevronLeft, ChevronRight, RefreshCw, Wallet, Truck, Sparkles, Clock, CheckCircle2, Trophy, Hourglass,
+  ChevronLeft, ChevronRight, RefreshCw, Wallet, Truck, Sparkles, CheckCircle2, Trophy, Hourglass, Container,
 } from 'lucide-react'
 import type { GananciasSemana, LineaGanancia } from '@/lib/pruebas/gananciasConductor'
 
@@ -26,14 +26,26 @@ function moverSabado(sabado: string, dias: number): string {
   return new Date(Date.UTC(y, m - 1, d + dias, 12)).toISOString().slice(0, 10)
 }
 
+/** Fecha · código del servicio · contenedor (para que ubique el servicio al reclamar) */
+function Referencia({ fecha, servicio, contenedor }: { fecha: string | null; servicio: string | null; contenedor: string | null }) {
+  return (
+    <p className="text-[11px] text-gray-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+      <span>{[fechaCorta(fecha), servicio].filter(Boolean).join(' · ')}</span>
+      {contenedor && (
+        <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-1.5 py-px font-mono text-[10px] font-semibold text-gray-600">
+          <Container className="h-3 w-3" /> {contenedor}
+        </span>
+      )}
+    </p>
+  )
+}
+
 function Linea({ l }: { l: LineaGanancia }) {
   return (
     <div className="flex items-start justify-between gap-3 px-4 py-3">
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold text-[#1a2332] leading-tight">{l.titulo}</p>
-        <p className="text-[11px] text-gray-400 mt-0.5">
-          {[fechaCorta(l.fecha), l.servicio].filter(Boolean).join(' · ')}
-        </p>
+        <Referencia fecha={l.fecha} servicio={l.servicio} contenedor={l.contenedor} />
         {l.nota && (
           <p className={`text-[11px] mt-1 ${l.estado === 'en_revision' ? 'text-amber-600' : 'text-gray-500'}`}>{l.nota}</p>
         )}
@@ -98,7 +110,6 @@ export default function ConductorGananciasPage() {
   const irA = (dias: number) => { if (sabado) cargar(moverSabado(sabado, dias)) }
 
   const pagos = data ? [...data.servicios, ...data.adicionales] : []
-  const pendientesConMonto = data?.pendientes.filter(p => p.monto !== null) ?? []
 
   return (
     <div className="p-4 sm:p-6 max-w-2xl space-y-4">
@@ -173,20 +184,6 @@ export default function ConductorGananciasPage() {
             )}
           </div>
 
-          {/* Lo que puede ganar todavía */}
-          {pendientesConMonto.length > 0 && (
-            <div className="rounded-2xl border border-[#f5a623]/30 bg-[#f5a623]/10 px-4 py-3 flex items-start gap-3">
-              <Sparkles className="h-5 w-5 text-[#f5a623] shrink-0 mt-0.5" />
-              <div>
-                <p className="text-sm font-bold text-[#1a2332]">Puedes sumar {soles(data.totalPendiente)} más</p>
-                <p className="text-xs text-gray-600 mt-0.5">
-                  Si completas {pendientesConMonto.length === 1 ? 'tu servicio pendiente' : `tus ${pendientesConMonto.length} servicios pendientes`} de esta semana
-                  y marcas todos los pasos en la app.
-                </p>
-              </div>
-            </div>
-          )}
-
           {/* Bono */}
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 px-4 py-3">
             <div className="flex items-center justify-between">
@@ -222,24 +219,6 @@ export default function ConductorGananciasPage() {
           {data.adicionales.length > 0 && (
             <Seccion titulo="Adicionales" icono={<Sparkles className="h-4 w-4 text-[#f5a623]" />} total={data.totalAdicionales}>
               {data.adicionales.map((l, i) => <Linea key={`a${i}`} l={l} />)}
-            </Seccion>
-          )}
-
-          {data.pendientes.length > 0 && (
-            <Seccion titulo="Por completar" icono={<Clock className="h-4 w-4 text-gray-400" />}>
-              {data.pendientes.map(p => (
-                <div key={p.taskId} className="flex items-start justify-between gap-3 px-4 py-3">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[#1a2332] leading-tight truncate">{p.cliente ?? 'Servicio'}</p>
-                    <p className="text-[11px] text-gray-400 mt-0.5">{[fechaCorta(p.fecha), p.servicio].filter(Boolean).join(' · ')}</p>
-                  </div>
-                  <p className="text-xs text-right shrink-0">
-                    {p.monto !== null
-                      ? <><span className="text-gray-400">Ganas </span><span className="font-bold text-[#1a2332] tabular-nums">{soles(p.monto)}</span></>
-                      : <span className="text-gray-400">Precio por confirmar</span>}
-                  </p>
-                </div>
-              ))}
             </Seccion>
           )}
 

@@ -14,7 +14,9 @@
 import {
   servicioCodigo, type DatosPagoSemana, type ServicioPago,
 } from './pagosConductores'
-import { calcularAdicionales, esFinalizado, integralidad, type Adicional, type ConceptoAdicional } from './adicionalesConductores'
+import {
+  calcularAdicionales, diaEspecial, esFinalizado, integralidad, type Adicional, type ConceptoAdicional, type TarifaBaseConductor,
+} from './adicionalesConductores'
 import { entradaDesdeOdoo, simularTarifa, type EntradaMotor, type LineaMotor, type ResultadoMotor } from './motorZonas'
 
 export type EstadoGanancia = 'confirmado' | 'en_revision' | 'pagado'
@@ -23,6 +25,8 @@ export interface LineaGanancia {
   titulo: string
   /** Código del servicio (S01234) o null para conceptos semanales */
   servicio: string | null
+  /** N° de contenedor del servicio (null si no tiene o es un concepto semanal) */
+  contenedor: string | null
   fecha: string | null
   /** null mientras está en revisión */
   monto: number | null
@@ -35,6 +39,7 @@ export interface LineaGanancia {
 export interface EstimadoServicio {
   taskId: number
   servicio: string
+  contenedor: string | null
   fecha: string | null
   cliente: string | null
   /** null si el precio de ese destino todavía no está definido */
@@ -72,6 +77,7 @@ export const TITULO_ADICIONAL: Record<ConceptoAdicional, string> = {
   gasto: 'Reembolso de gasto',
   no_devolucion: 'Devolución de vacío sin marcar',
   sabado: 'Sábado fuera de horario',
+  domingo_feriado: 'Pago doble por domingo o feriado',
 }
 
 const META_BONO = 8
@@ -87,6 +93,7 @@ function notaRevisionTarifa(motivos: string[]): string {
 function notaAdicional(a: Adicional): string | null {
   if (a.estado === 'pagado') return 'Ya te lo pagaron'
   if (a.estado === 'requiere_revision') return EN_REVISION
+  if (a.concepto === 'domingo_feriado') return diaEspecial(a.fecha)
   if (a.concepto === 'gasto' || a.concepto === 'maquina' || a.concepto === 'sabado') {
     // El detalle de estos tres no lleva códigos internos de la guía
     return a.detalle.split(' · ').filter(p => !/ubicación|contrastar|Operaciones/.test(p)).slice(0, 2).join(' · ') || null
@@ -146,13 +153,15 @@ export function calcularGanancias(datos: DatosPagoSemana, conductorId: number): 
   // Tarifa base: líneas de este conductor en cualquier servicio (también el
   // tramo de retorno cuando devolvió el vacío de otro)
   const servicios: LineaGanancia[] = []
+  const tarifasBase: TarifaBaseConductor[] = []
   for (const s of finalizados) {
     const res = simularTarifa(entradaDesdeOdoo(s, datos.devoluciones), datos.tarifasAprobadas)
     for (const linea of res.lineas) {
       if (linea.conductorId !== conductorId) continue
       const ok = lineaSimulada(linea, res)
+      tarifasBase.push({ servicioId: s.id, servicio: servicioCodigo(s.name), fecha: s.fecha || null, monto: ok ? linea.monto : null })
       servicios.push({
-        titulo: tituloServicio(s, linea), servicio: servicioCodigo(s.name), fecha: s.fecha || null,
+        titulo: tituloServicio(s, linea), servicio: servicioCodigo(s.name), contenedor: s.contenedor ?? null, fecha: s.fecha || null,
         monto: ok ? linea.monto : null, estado: ok ? 'confirmado' : 'en_revision',
         nota: ok ? null : notaRevisionTarifa(res.motivos),
       })
@@ -162,11 +171,13 @@ export function calcularGanancias(datos: DatosPagoSemana, conductorId: number): 
   const adicionales: LineaGanancia[] = calcularAdicionales({
     servicios: finalizados.filter(s => s.conductorId === conductorId), devoluciones: datos.devoluciones,
     todos: datos.servicios, conductorId, asistencias: datos.asistencias, gastos: datos.gastos, pernoctes: datos.pernoctes,
+    tarifasBase,
   })
     // La no devolución es una incidencia sin monto: no es una ganancia
     .filter(a => a.concepto !== 'no_devolucion')
     .map(a => ({
       titulo: TITULO_ADICIONAL[a.concepto], servicio: a.servicio, fecha: a.fecha,
+      contenedor: a.servicioIds.length === 1 && a.servicio ? (datos.servicios.find(s => s.id === a.servicioIds[0])?.contenedor ?? null) : null,
       monto: a.estado === 'requiere_revision' ? null : a.monto,
       estado: a.estado === 'simulado' ? 'confirmado' : a.estado === 'pagado' ? 'pagado' : 'en_revision',
       nota: notaAdicional(a),
@@ -175,7 +186,7 @@ export function calcularGanancias(datos: DatosPagoSemana, conductorId: number): 
   const pendientes: EstimadoServicio[] = datos.servicios
     .filter(s => s.conductorId === conductorId && !esFinalizado(s.etapa))
     .map(s => ({
-      taskId: s.id, servicio: servicioCodigo(s.name), fecha: s.fecha || null, cliente: s.cliente,
+      taskId: s.id, servicio: servicioCodigo(s.name), contenedor: s.contenedor ?? null, fecha: s.fecha || null, cliente: s.cliente,
       monto: estimarServicio(s, datos, conductorId),
     }))
 

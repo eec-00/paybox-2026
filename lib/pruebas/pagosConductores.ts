@@ -43,6 +43,8 @@ export interface ServicioPago {
   horarios: HorariosServicio
   /** Hora de la cita de devolución en minutos (Fecha de Devolucion + Hora de Devolucion de Odoo, contada desde la medianoche del día de recojo). null si no hay */
   citaDevolucion?: number | null
+  /** N° de contenedor de la tarea en Odoo (null si no tiene) */
+  contenedor?: string | null
   /** «Almacén de Destino» de la tarea en Odoo (dirección de entrega del cliente) con su distrito */
   almacenDestino?: { id: number; nombre: string; distrito: string | null } | null
 }

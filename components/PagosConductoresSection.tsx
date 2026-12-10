@@ -8,7 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   RefreshCw, Wallet, ChevronLeft, ChevronRight, ChevronDown, AlertTriangle, Loader2, Info, ExternalLink, AlarmClock,
-  Trophy, UtensilsCrossed, Moon, Undo2, MapPin, Truck, Gauge, Receipt, PackageX, CalendarClock,
+  Trophy, UtensilsCrossed, Moon, Undo2, MapPin, Truck, Gauge, Receipt, PackageX, CalendarClock, CalendarHeart, Sparkles, FileDown,
 } from 'lucide-react'
 import {
   VIGENCIA_REGLAS_NOV, rangoSemanaPago, sabadoDe, servicioCodigo,
@@ -21,6 +21,8 @@ import { VERSION_TARIFARIO, entradaDesdeOdoo, simularTarifa, type LineaMotor, ty
 import { ErrorCarga } from '@/components/ui/alert'
 import { BotonPonerPrecio } from '@/components/MotorZonasPanel'
 import { TarifaDialog, precioAEditar, type PrecioAEditar } from '@/components/TarifaDialog'
+import { armarReporte } from '@/lib/pruebas/reporteSemanal'
+import { toast } from 'sonner'
 
 const VERSION_NUEVAS = VIGENCIA_REGLAS_NOV.split('-').reverse().join('/')
 
@@ -143,6 +145,10 @@ export function PagosConductoresSection() {
       r.adicionales = calcularAdicionales({
         servicios: visibles.filter(s => s.conductorId === conductorId), devoluciones, todos: servicios,
         conductorId, asistencias, gastos, pernoctes,
+        tarifasBase: r.tarifas.map(t => ({
+          servicioId: t.servicio.id, servicio: servicioCodigo(t.servicio.name), fecha: t.servicio.fecha || null,
+          monto: t.motivo ? null : t.linea.monto,
+        })),
       })
       r.totalAdicionales = totalAdicionales(r.adicionales)
       r.enRevision += r.adicionales.filter(a => a.estado === 'requiere_revision').length
@@ -154,6 +160,35 @@ export function PagosConductoresSection() {
   const totalRevision = resumen.reduce((s, r) => s + r.enRevision, 0)
   const totalSubtotal = resumen.reduce((s, r) => s + r.subtotal, 0)
   const totalAdic = resumen.reduce((s, r) => s + r.totalAdicionales, 0)
+
+  const [descargando, setDescargando] = useState(false)
+  const descargarPdfs = async () => {
+    const conductores = resumen.filter(r => r.key !== 'sin')
+    if (conductores.length === 0) return
+    setDescargando(true)
+    try {
+      const { zipReportes } = await import('@/lib/pruebas/reportePdf')
+      const reportes = conductores.map(r => armarReporte({
+        conductorId: Number(r.key), conductor: r.conductor, rango: semana,
+        tarifas: r.tarifas, adicionales: r.adicionales, servicios, devoluciones,
+      }))
+      const zip = await zipReportes(reportes, semana)
+      const url = URL.createObjectURL(zip)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `pagos-conductores_${semana.start}_al_${semana.end}.zip`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      toast.success(`Se descargaron ${reportes.length} PDF${reportes.length === 1 ? '' : 's'} de conductores`)
+    } catch (e: unknown) {
+      console.error('PDFs de pagos:', e)
+      toast.error('No se pudieron generar los PDFs. Intenta de nuevo.')
+    } finally {
+      setDescargando(false)
+    }
+  }
 
   const moverSemana = (dias: number) => {
     const d = new Date(sabado)
@@ -171,10 +206,20 @@ export function PagosConductoresSection() {
         badge={<Badge variant="warning">Prueba</Badge>}
         description="Liquidación simulada · tarifa base y adicionales"
         actions={
-          <Button variant="outline" size="sm" onClick={() => fetchData(semana)} disabled={loading} className="h-8 gap-1.5">
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Actualizar
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline" size="sm" onClick={descargarPdfs} className="h-8 gap-1.5"
+              disabled={loading || descargando || !resumen.some(r => r.key !== 'sin')}
+              title="Un ZIP con un PDF por conductor: resumen de pagos, adicionales y estadísticas de la semana"
+            >
+              {descargando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileDown className="h-3.5 w-3.5" />}
+              Descargar PDFs
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => fetchData(semana)} disabled={loading} className="h-8 gap-1.5">
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Actualizar
+            </Button>
+          </div>
         }
       />
 
@@ -270,11 +315,16 @@ export function PagosConductoresSection() {
                     {abierto && (
                       <TableRow className="bg-muted/20 hover:bg-muted/20">
                         <TableCell colSpan={6} className="p-0">
+                          <div className="space-y-3 py-3 pl-8 pr-3">
                           {r.tarifas.length > 0 && (
+                            <BloqueDesglose
+                              tono="servicios" titulo="Pago por servicios" subtitulo="Tarifa base de cada servicio"
+                              cantidad={r.tarifas.length} total={r.subtotal}
+                            >
                             <Table>
                               <TableHeader>
                                 <TableRow>
-                                  <TableHead className="pl-10">Servicio</TableHead>
+                                  <TableHead className="pl-4">Servicio</TableHead>
                                   <TableHead>Fecha</TableHead>
                                   <TableHead>Cliente</TableHead>
                                   <TableHead>Tipo · zona</TableHead>
@@ -285,7 +335,7 @@ export function PagosConductoresSection() {
                               <TableBody>
                                 {r.tarifas.map(({ servicio: s, linea, motivo, propuesta }) => (
                                   <TableRow key={`${s.id}-${linea.tramo}`} className={motivo ? 'bg-red-50/40' : undefined}>
-                                    <TableCell className="pl-10 font-mono text-xs font-semibold whitespace-nowrap">
+                                    <TableCell className="pl-4 font-mono text-xs font-semibold whitespace-nowrap">
                                       {servicioCodigo(s.name)}
                                       {linea.tramo === 'retorno' && <span className="ml-1 font-sans text-2xs font-normal text-muted-foreground">(retorno)</span>}
                                     </TableCell>
@@ -315,12 +365,17 @@ export function PagosConductoresSection() {
                                 ))}
                               </TableBody>
                             </Table>
+                            </BloqueDesglose>
                           )}
                           {r.adicionales.length > 0 && (
+                            <BloqueDesglose
+                              tono="adicionales" titulo="Adicionales" subtitulo="Cenas, bonos, gastos y demás conceptos de la semana"
+                              cantidad={r.adicionales.length} total={r.totalAdicionales}
+                            >
                             <Table>
                               <TableHeader>
                                 <TableRow>
-                                  <TableHead className="pl-10">Adicional</TableHead>
+                                  <TableHead className="pl-4">Adicional</TableHead>
                                   <TableHead>Fecha</TableHead>
                                   <TableHead>Servicio</TableHead>
                                   <TableHead>Detalle</TableHead>
@@ -331,7 +386,7 @@ export function PagosConductoresSection() {
                               <TableBody>
                                 {r.adicionales.map((a, i) => (
                                   <TableRow key={i} className={a.estado === 'requiere_revision' ? 'bg-red-50/40' : undefined}>
-                                    <TableCell className="pl-10 text-xs font-semibold">
+                                    <TableCell className="pl-4 text-xs font-semibold">
                                       <span className="inline-flex flex-wrap items-center gap-1.5">
                                         <span className="whitespace-nowrap">{CONCEPTO_LABEL[a.concepto]}</span>
                                         <Estado estado={a.estado} />
@@ -359,7 +414,9 @@ export function PagosConductoresSection() {
                                 ))}
                               </TableBody>
                             </Table>
+                            </BloqueDesglose>
                           )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     )}
@@ -386,7 +443,8 @@ export function PagosConductoresSection() {
         nocturno S/ 30 / medianoche S/ 50 (I09 después de las 22:00 / 00:00) · 05 Crosland devolución posterior: va en la tarifa, no se paga aparte · 06 TDC fuera de
         Crosland S/ 20 (S/ 30 en APM/DPW) · 07 Retiro 03:00 S/ 20 · 09 Máquina S/ 5 por día (máx. S/ 30) · 10 Bono S/ 100 con
         8 integrales (sin ITK ni provincia) · 11 Viático (en revisión) · 12 Gastos con comprobante (dólares al TC venta SBS del día) ·
-        13 No devolución (incidencia, nunca descuento). 08 Pernocte S/ 40 por noche aprobada en Pruebas {">"} Pernoctes (sin provincia, hotel ni movilidad depositada). La semana va de
+        13 No devolución (incidencia, nunca descuento). 08 Pernocte S/ 40 por noche aprobada en Pruebas {">"} Pernoctes (sin provincia, hotel ni movilidad depositada) · 14 Sábado
+        fuera de horario · 15 Domingo o feriado nacional: el servicio se paga doble (se suma otra vez su tarifa base). La semana va de
         sábado a viernes; el básico mensual no se incluye.
       </p>
       <TarifaDialog
@@ -395,6 +453,60 @@ export function PagosConductoresSection() {
         onCambio={(guardadas, quitadas) => setTarifasAprobadas(prev => [...prev.filter(t => !quitadas.includes(t.id) && !guardadas.some(g => g.id === t.id)), ...guardadas])}
       />
     </div>
+  )
+}
+
+// ── Bloques del desglose por conductor ───────────────────────────────────
+
+// Clases completas para que Tailwind las incluya
+const TONO_BLOQUE = {
+  servicios: {
+    icon: Truck,
+    marco: 'border-sky-300 dark:border-sky-800',
+    cabecera: 'bg-sky-100/80 text-sky-950 border-sky-300 dark:bg-sky-950/60 dark:text-sky-100 dark:border-sky-800',
+    icono: 'bg-sky-600 text-white',
+    franja: 'bg-sky-600',
+  },
+  adicionales: {
+    icon: Sparkles,
+    marco: 'border-amber-300 dark:border-amber-800',
+    cabecera: 'bg-amber-100/80 text-amber-950 border-amber-300 dark:bg-amber-950/60 dark:text-amber-100 dark:border-amber-800',
+    icono: 'bg-amber-500 text-white',
+    franja: 'bg-amber-500',
+  },
+} as const
+
+/** Recuadro con borde y cabecera de color: azul para lo que se paga por servicio, ámbar para los adicionales */
+function BloqueDesglose({ tono, titulo, subtitulo, cantidad, total, children }: {
+  tono: keyof typeof TONO_BLOQUE
+  titulo: string
+  subtitulo: string
+  cantidad: number
+  total: number
+  children: React.ReactNode
+}) {
+  const t = TONO_BLOQUE[tono]
+  const Icono = t.icon
+  return (
+    <section className={`relative overflow-hidden rounded-lg border-2 bg-background shadow-sm ${t.marco}`}>
+      <span className={`absolute inset-y-0 left-0 w-1.5 ${t.franja}`} aria-hidden />
+      <header className={`flex items-center justify-between gap-3 border-b-2 py-2 pl-4 pr-4 ${t.cabecera}`}>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className={`rounded-md p-1.5 ${t.icono}`}><Icono className="h-4 w-4" /></span>
+          <div className="min-w-0">
+            <p className="text-sm font-extrabold uppercase tracking-wide leading-tight">
+              {titulo} <span className="font-semibold normal-case tracking-normal opacity-70">· {cantidad} {cantidad === 1 ? 'línea' : 'líneas'}</span>
+            </p>
+            <p className="text-2xs opacity-75 leading-tight">{subtitulo}</p>
+          </div>
+        </div>
+        <div className="text-right shrink-0">
+          <p className="text-2xs font-semibold uppercase tracking-wide opacity-70">Subtotal</p>
+          <p className="text-base font-extrabold tabular-nums leading-tight">{soles(total)}</p>
+        </div>
+      </header>
+      <div className="pl-1.5">{children}</div>
+    </section>
   )
 }
 
@@ -429,6 +541,7 @@ const CONCEPTO_ESTILO: Record<Adicional['concepto'], EstiloConcepto> = {
   gasto: { icon: Receipt, soft: 'bg-cyan-100 text-cyan-700', text: 'text-cyan-700', highlight: 'border-cyan-400 bg-cyan-50', solid: 'bg-cyan-500', solidSoft: 'bg-cyan-200' },
   no_devolucion: { icon: PackageX, soft: 'bg-red-100 text-red-700', text: 'text-red-700', highlight: 'border-red-400 bg-red-50', solid: 'bg-red-500', solidSoft: 'bg-red-200' },
   sabado: { icon: CalendarClock, soft: 'bg-fuchsia-100 text-fuchsia-700', text: 'text-fuchsia-700', highlight: 'border-fuchsia-400 bg-fuchsia-50', solid: 'bg-fuchsia-500', solidSoft: 'bg-fuchsia-200' },
+  domingo_feriado: { icon: CalendarHeart, soft: 'bg-rose-100 text-rose-700', text: 'text-rose-700', highlight: 'border-rose-400 bg-rose-50', solid: 'bg-rose-500', solidSoft: 'bg-rose-200' },
 }
 
 function duracion(min: number): string {

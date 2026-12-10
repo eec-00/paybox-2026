@@ -35,7 +35,7 @@ const BASE_FIELDS = ['name', 'stage_id', 'partner_id', 'sale_line_id', 'x_studio
 // conductor, tipo de flujo) — se validan con fields_get por si alguno no
 // existe en Odoo.
 const ADICIONAL_FIELDS = [
-  'x_studio_hora_de_cita', 'x_studio_hora_de_devolucion', CAMPO_FECHA_DEVOLUCION,'x_studio_almacen_de_devolucion', 'x_studio_almacen_de_destino',
+  'x_studio_hora_de_cita', 'x_studio_hora_de_devolucion', 'x_studio_nmero_de_contenedor', CAMPO_FECHA_DEVOLUCION,'x_studio_almacen_de_devolucion', 'x_studio_almacen_de_destino',
   MODALIDAD_DEVOLUCION_FIELD, MODALIDAD_RETIRO_FIELD,
   ...TIPO_SERVICIO_BOOL_FIELDS, ...ALL_HITO_FIELDS,
 ]
@@ -195,6 +195,8 @@ export async function cargarDatosPago(start: string, end: string): Promise<Datos
       devolucionOtroConductor: t[MODALIDAD_DEVOLUCION_FIELD] === MODALIDAD_OTRO_CONDUCTOR,
       horarios: calcularHorarios(t, registrosPorTask.get(t.id) ?? {}),
       citaDevolucion: citaDevolucionMin(t.x_studio_fecha_de_la_programacin, t[CAMPO_FECHA_DEVOLUCION], t.x_studio_hora_de_devolucion),
+      contenedor: typeof t.x_studio_nmero_de_contenedor === 'string' && t.x_studio_nmero_de_contenedor.trim()
+        ? t.x_studio_nmero_de_contenedor.trim() : null,
       almacenDestino: dest ? { id: dest[0], nombre: dest[1], distrito: distritoDe.get(dest[0]) ?? null } : null,
     }
   })

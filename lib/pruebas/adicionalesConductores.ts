@@ -32,6 +32,7 @@ import {
 } from './pagosConductores'
 import type { PernoctePago } from './pagosConductores'
 import { EXCLUSION_CORTA, MONTO_PERNOCTE, MOTIVOS_PERNOCTE, type ExclusionPernocte, type MotivoPernocte } from '@/lib/pernoctes/reglas'
+import { esDomingo, feriadoPeru } from './feriadosPeru'
 
 export type ConceptoAdicional =
   | 'cena'
@@ -47,6 +48,7 @@ export type ConceptoAdicional =
   | 'gasto'
   | 'no_devolucion'
   | 'sabado'
+  | 'domingo_feriado'
 
 export type EstadoAdicional = 'simulado' | 'requiere_revision' | 'pagado'
 
@@ -65,6 +67,7 @@ export const CONCEPTO_LABEL: Record<ConceptoAdicional, string> = {
   gasto: '12 · Gasto reembolsable',
   no_devolucion: '13 · No devolución',
   sabado: '14 · Sábado fuera de horario',
+  domingo_feriado: '15 · Domingo o feriado',
 }
 
 export interface Adicional {
@@ -112,6 +115,7 @@ export const REGLAS: Record<ConceptoAdicional, string> = {
   gasto: 'Guía §3.12 · Importe realmente sustentado en el módulo Gastos de la app (comprobante). Diferenciar pendiente y pagado; no abonar dos veces lo ya desembolsado. Gastos en dólares: tipo de cambio venta de la SBS del día del gasto (Rosario, 12/11/2026), serie PD04640PD del BCRP; fin de semana o feriado: el último publicado.',
   no_devolucion: 'Guía §3.13 · Incidencia. Ausencia de I12 no prueba por sí sola la falta de devolución; Operaciones puede acreditarla. Descuento histórico S/20: PROHIBIDO AUTOMATIZAR.',
   sabado: 'Rosario, reunión del 01/12/2026 · Los sábados la jornada normal termina a las 14:00. Si el último hito operativo del día (de todos sus servicios y devoluciones, sin contar el cierre «Servicio finalizado») pasa de las 14:00 y es antes de las 19:00: S/20. Desde las 19:00: S/30 (reemplaza a la cena de S/20 de ese día). Si pasa de las 22:00 se paga como noche con cena: monto por definir, queda en revisión. Uno por sábado.',
+  domingo_feriado: 'Rosario, reunión del 03/12/2026 · El servicio programado un domingo o un feriado nacional se paga doble: este adicional suma otra vez la tarifa base que le toca al conductor por ese servicio. Feriados: los 16 del calendario oficial del Perú (incluye Jueves y Viernes Santo); los días no laborables del sector público no cuentan. Si la tarifa base está en revisión, el adicional también, hasta que tenga precio.',
 }
 
 const ETAPA_FINALIZADA = 'Servicio Finalizado'
@@ -617,6 +621,48 @@ function sabadosDe(servicios: ServicioPago[], devoluciones: DevolucionPago[], co
   return out
 }
 
+// ── 15 · Domingo o feriado ────────────────────────────────────────────
+
+/** Tarifa base de un tramo que le toca al conductor (null = en revisión) */
+export interface TarifaBaseConductor {
+  servicioId: number
+  /** Código del servicio (S01234) */
+  servicio: string
+  fecha: string | null
+  monto: number | null
+}
+
+/** «Domingo» · «Feriado: Navidad» · «Domingo y feriado: Navidad», o null */
+export function diaEspecial(fecha: string | false | null | undefined): string | null {
+  const feriado = feriadoPeru(fecha)
+  const domingo = esDomingo(fecha)
+  if (domingo && feriado) return `Domingo y feriado: ${feriado}`
+  if (feriado) return `Feriado: ${feriado}`
+  return domingo ? 'Domingo' : null
+}
+
+/** Pago doble (Rosario, 03/12/2026): una línea por servicio programado en domingo o feriado */
+function domingosFeriadosDe(tarifas: TarifaBaseConductor[]): Adicional[] {
+  const porServicio = new Map<number, TarifaBaseConductor[]>()
+  for (const t of tarifas) {
+    if (!diaEspecial(t.fecha)) continue
+    porServicio.set(t.servicioId, [...(porServicio.get(t.servicioId) ?? []), t])
+  }
+  return Array.from(porServicio.values()).map(lineas => {
+    const t = lineas[0]
+    const [, m, d] = t.fecha!.split('-')
+    const base = {
+      concepto: 'domingo_feriado' as const, fecha: t.fecha, servicio: t.servicio, regla: REGLAS.domingo_feriado,
+      hitos: [], servicioIds: [t.servicioId], claves: [],
+    }
+    if (lineas.some(l => l.monto === null)) {
+      return rev({ ...base, detalle: `${diaEspecial(t.fecha)} (${d}/${m}) · se paga doble` }, 'La tarifa base de este servicio está en revisión: el pago doble sale cuando tenga precio')
+    }
+    const monto = lineas.reduce((s, l) => s + l.monto!, 0)
+    return sim({ ...base, monto, detalle: `${diaEspecial(t.fecha)} (${d}/${m}) · se paga doble: otra vez la tarifa base de S/ ${monto.toFixed(2)}` })
+  })
+}
+
 // ── Consolidado por conductor ───────────────────────────────────────────
 
 export interface EntradaAdicionales {
@@ -632,11 +678,13 @@ export interface EntradaAdicionales {
   gastos: GastoPago[]
   /** Solicitudes de pernocte de la semana (por noche), de todos los conductores */
   pernoctes?: PernoctePago[]
+  /** Tarifa base de cada tramo de este conductor (para el pago doble de domingos y feriados) */
+  tarifasBase?: TarifaBaseConductor[]
 }
 
 const ORDEN: ConceptoAdicional[] = [
   'cena', 'adht', 'crosland_nocturno', 'crosland_medianoche', 'tdc', 'retiro_0300', 'pernocte',
-  'sabado', 'maquina', 'bono', 'viatico', 'gasto', 'no_devolucion',
+  'sabado', 'domingo_feriado', 'maquina', 'bono', 'viatico', 'gasto', 'no_devolucion',
 ]
 
 export function calcularAdicionales(e: EntradaAdicionales): Adicional[] {
@@ -703,6 +751,9 @@ export function calcularAdicionales(e: EntradaAdicionales): Adicional[] {
     }
     out.push(sab)
   }
+
+  // 15 · Domingo o feriado: pago doble de la tarifa base de ese servicio
+  out.push(...domingosFeriadosDe(e.tarifasBase ?? []))
 
   // Máquina: día con servicio realmente asignado, finalizado o no (guía §3.09)
   const asignados = e.todos.filter(s => s.conductorId === e.conductorId)

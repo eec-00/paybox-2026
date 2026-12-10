@@ -87,3 +87,34 @@ describe('fechas de la semana de pago', () => {
     expect(hoyLima(new Date('2026-12-04T06:00:00Z'))).toBe('2026-12-04')
   })
 })
+
+describe('domingo o feriado: pago doble', () => {
+  const semana = (servicios: ServicioPago[]): DatosPagoSemana => ({ ...datos(servicios), rango: { start: '2026-12-05', end: '2026-12-11' } })
+
+  it('servicio un domingo → adicional igual a la tarifa base', () => {
+    const g = calcularGanancias(semana([servicio({ fecha: '2026-12-06' })]), 7)
+    const doble = g.adicionales.find(a => a.titulo.startsWith('Pago doble'))
+    expect(doble).toMatchObject({ estado: 'confirmado', monto: 90, nota: 'Domingo' })
+    expect(g.total).toBe(g.totalServicios + g.totalAdicionales)
+  })
+
+  it('servicio un feriado (8 de diciembre) → pago doble con el nombre del feriado', () => {
+    const g = calcularGanancias(semana([servicio({ fecha: '2026-12-08' })]), 7)
+    expect(g.adicionales.find(a => a.titulo.startsWith('Pago doble'))).toMatchObject({ monto: 90, nota: 'Feriado: Inmaculada Concepción' })
+  })
+
+  it('día normal → sin pago doble', () => {
+    const g = calcularGanancias(semana([servicio({ fecha: '2026-12-07' })]), 7)
+    expect(g.adicionales.some(a => a.titulo.startsWith('Pago doble'))).toBe(false)
+  })
+
+  it('tarifa base en revisión → el pago doble también', () => {
+    const g = calcularGanancias(semana([servicio({ fecha: '2026-12-06', horas: { ...COMPLETO, fin_descarga: null, salida_cliente: null } })]), 7)
+    expect(g.adicionales.find(a => a.titulo.startsWith('Pago doble'))).toMatchObject({ estado: 'en_revision', monto: null })
+  })
+
+  it('muestra el contenedor junto al código del servicio', () => {
+    const g = calcularGanancias(semana([servicio({ fecha: '2026-12-07', contenedor: 'MSKU1234567' })]), 7)
+    expect(g.servicios[0].contenedor).toBe('MSKU1234567')
+  })
+})
