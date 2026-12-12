@@ -29,6 +29,8 @@ interface Marca {
   salida_lat: number | null
   salida_lng: number | null
   salida_accuracy: number | null
+  /** 'inicio_servicio' = se marcó sola al iniciar un servicio sin entrada previa */
+  origen: string | null
 }
 
 function formatHora(iso: string): string {
@@ -69,7 +71,7 @@ export default function ConductorAsistenciaPage() {
     setLoading(true)
     const { data, error: fetchError } = await supabase
       .from('asistencias_conductor')
-      .select('id, lat, lng, accuracy, created_at, fecha, salida_at, salida_lat, salida_lng, salida_accuracy')
+      .select('id, lat, lng, accuracy, created_at, fecha, salida_at, salida_lat, salida_lng, salida_accuracy, origen')
       .eq('conductor_id', uid)
       .order('created_at', { ascending: false })
       .limit(30)
@@ -303,6 +305,9 @@ export default function ConductorAsistenciaPage() {
               <LogOut className="h-7 w-7 text-[#f5a623]" />
             </div>
             <p className="text-sm font-semibold text-[#1a2332]">Entrada marcada a las {formatHora(ultimaHoy!.created_at)}</p>
+            {ultimaHoy!.origen === 'inicio_servicio' && (
+              <p className="text-xs text-gray-500 mt-0.5">Se marcó sola al iniciar tu servicio.</p>
+            )}
             <p className="text-xs text-gray-400 mt-0.5">Falta marcar tu salida. Necesitarás dar acceso a tu ubicación.</p>
           </>
         ) : (
@@ -491,6 +496,9 @@ function MarcaRow({ marca, showFecha }: { marca: Marca; showFecha?: boolean }) {
           <div>
             <p className="text-[11px] text-gray-400">Entrada</p>
             <p className="text-sm font-semibold text-[#1a2332]">{formatHora(marca.created_at)}</p>
+            {marca.origen === 'inicio_servicio' && (
+              <p className="text-[10px] text-gray-400">Automática · al iniciar servicio</p>
+            )}
           </div>
         </div>
         <a

@@ -153,6 +153,18 @@ function getLocation(): Promise<GeoLocation | null> {
     )
   })
 }
+/** Si el conductor no marcó su entrada de hoy, el servidor la registra con
+ * la hora y ubicación del inicio del servicio. Sin esperar ni avisar errores:
+ * la asistencia nunca debe frenar el servicio. Es idempotente. */
+function marcarAsistenciaAuto(servicioId: number, location: GeoLocation | null) {
+  if (!location) return
+  fetch('/api/conductor/asistencia-auto', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ servicioId, ...location }),
+  }).catch(() => {})
+}
+
 function formatTime(val: string | number | false | undefined): string {
   if (val === null || val === undefined || val === false || val === '' || val === 'false') return '—'
   const num = Number(val)
@@ -699,6 +711,9 @@ export default function ConductorServiciosPage() {
         } : t))
       }
 
+      // Respaldo: si al iniciar no hubo señal, la entrada se marca aquí.
+      if (stepIndex === 0) marcarAsistenciaAuto(taskId, location)
+
       if (location) {
         createClient().from('service_locations').insert({
           task_id: taskId,
@@ -812,6 +827,7 @@ export default function ConductorServiciosPage() {
       setPendingConfirm(null)
       guardarProgreso(id => createClient().from('conductor_servicios_progreso')
         .upsert({ conductor_id: id, servicio_id: taskId, step_actual: 0, updated_at: new Date().toISOString() }))
+      getLocation().then(loc => marcarAsistenciaAuto(taskId, loc))
       return
     }
 

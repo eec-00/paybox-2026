@@ -36,6 +36,22 @@ interface Marca {
   salida_lat: number | null
   salida_lng: number | null
   salida_accuracy: number | null
+  /** 'inicio_servicio' = se marcó sola al iniciar un servicio sin entrada previa */
+  origen: string | null
+  servicio_id: number | null
+}
+
+/** Etiqueta para las entradas que se marcaron solas al iniciar un servicio. */
+function EtiquetaAuto({ marca }: { marca: Pick<Marca, 'origen' | 'servicio_id'> }) {
+  if (marca.origen !== 'inicio_servicio') return null
+  return (
+    <div
+      className="text-[11px] text-muted-foreground mt-0.5"
+      title={marca.servicio_id ? `Servicio #${marca.servicio_id} en Odoo` : undefined}
+    >
+      Automática · al iniciar servicio
+    </div>
+  )
 }
 
 interface Conductor {
@@ -113,7 +129,7 @@ export function AsistenciaSection() {
     try {
       let query = supabase
         .from('asistencias_conductor')
-        .select('id, conductor_id, conductor_nombre, conductor_dni, lat, lng, accuracy, created_at, fecha, salida_at, salida_lat, salida_lng, salida_accuracy')
+        .select('id, conductor_id, conductor_nombre, conductor_dni, lat, lng, accuracy, created_at, fecha, salida_at, salida_lat, salida_lng, salida_accuracy, origen, servicio_id')
         .order('created_at', { ascending: false })
         .limit(500)
 
@@ -321,6 +337,7 @@ export function AsistenciaSection() {
                             <CheckCircle2 className="h-3 w-3" /> {fmtHora(marca.created_at)} – {fmtHora(marca.salida_at)}
                           </span>
                         )}
+                        {marca && <EtiquetaAuto marca={marca} />}
                       </TableCell>
                       <TableCell>
                         {marca && (
@@ -386,7 +403,10 @@ export function AsistenciaSection() {
                       <div className="font-medium">{m.conductor_nombre || 'Sin nombre'}</div>
                       <div className="text-xs text-muted-foreground font-mono">{m.conductor_dni || '—'}</div>
                     </TableCell>
-                    <TableCell className="text-sm whitespace-nowrap">{fmtFechaHora(m.created_at)}</TableCell>
+                    <TableCell className="text-sm whitespace-nowrap">
+                      {fmtFechaHora(m.created_at)}
+                      <EtiquetaAuto marca={m} />
+                    </TableCell>
                     <TableCell className="text-sm whitespace-nowrap">
                       {m.salida_at ? fmtHora(m.salida_at) : <span className="text-muted-foreground">Sin marcar</span>}
                     </TableCell>
