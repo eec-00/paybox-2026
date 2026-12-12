@@ -1,13 +1,13 @@
 'use client'
 
 import { urlArchivo } from '@/lib/archivos'
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import {
   ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
   Truck, Clock, Building2, RefreshCw, PackageSearch,
   Play, CheckCircle2, SkipForward, ArrowLeft,
   FileText, Download, Loader2, AlertCircle,
-  Receipt, Plus, Trash2, Camera, X, MapPin,
+  Receipt, Plus, Trash2, Camera, X, MapPin, WifiOff,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import {
@@ -16,6 +16,11 @@ import {
 } from '@/lib/servicios/hitos'
 import { compressImage } from '@/lib/image/compress'
 import { PernocteCard } from '@/components/conductor/PernocteCard'
+import { BotonesFoto } from '@/components/conductor/BotonesFoto'
+import {
+  encolar, listarCola, sincronizarCola, suscribirCola, esperandoSenal,
+  type OpCola, type OpHito, type NuevaOp,
+} from '@/lib/servicios/colaHitos'
 
 const MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
 
@@ -59,20 +64,6 @@ async function uploadGastoFoto(original: File): Promise<string> {
   const file = await compressImage(original)
   const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg'
   const path = `gastos-conductor/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`
-  const { error } = await supabase.storage.from('comprobantes').upload(path, file, {
-    contentType: file.type,
-    upsert: false,
-  })
-  if (error) throw error
-  const { data } = supabase.storage.from('comprobantes').getPublicUrl(path)
-  return data.publicUrl
-}
-
-async function uploadHitoFoto(taskId: number, hitoKey: string, original: File): Promise<string> {
-  const supabase = createClient()
-  const file = await compressImage(original)
-  const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg'
-  const path = `hitos-servicio/${taskId}/${hitoKey}-${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`
   const { error } = await supabase.storage.from('comprobantes').upload(path, file, {
     contentType: file.type,
     upsert: false,
@@ -265,9 +256,42 @@ function getParentLabel(task: ServicioTask): string | null {
 function getTiempos(task: ServicioTask) {
   return getSteps(task).map(h => ({
     label: h.label,
+    field: h.field,
     value: formatTime(task[h.field] as string | number | false | undefined),
   }))
 }
+
+/** Lo marcado en el celular que todavía no llegó al servidor se superpone a
+ * lo que devuelve Odoo, para que la hora no "desaparezca" al refrescar. */
+function aplicarCola(tasks: ServicioTask[], cola: OpCola[]): ServicioTask[] {
+  const cambios = new Map<number, Record<string, unknown>>()
+  for (const op of cola) {
+    const c = cambios.get(op.taskId) ?? {}
+    if (op.kind === 'hito') c[op.field] = op.valor
+    else if (op.kind === 'campos') Object.assign(c, op.fields)
+    else continue
+    cambios.set(op.taskId, c)
+  }
+  if (cambios.size === 0) return tasks
+  return tasks.map(t => (cambios.has(t.id) ? { ...t, ...cambios.get(t.id) } : t))
+}
+
+/** Paso en que quedó cada servicio según la cola pendiente. */
+function pasosDeCola(tasks: ServicioTask[], cola: OpCola[]): Record<number, number> {
+  const pasos: Record<number, number> = {}
+  for (const op of cola) {
+    let step: number | null = null
+    if (op.kind === 'progreso') step = op.step
+    else if (op.kind === 'completado') {
+      const t = tasks.find(x => x.id === op.taskId)
+      step = t ? getSteps(t).length : 99
+    }
+    if (step !== null && (pasos[op.taskId] ?? -1) < step) pasos[op.taskId] = step
+  }
+  return pasos
+}
+
+const TEXTO_SIN_SENAL = '(Sin señal, se subirá al tener internet)'
 
 // ─── Guias Section ───────────────────────────────────────────────────────────
 
@@ -437,12 +461,18 @@ export default function ConductorServiciosPage() {
       const res = await fetch(`/api/conductor/servicios?month=${month}`)
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Error al cargar servicios')
-      const loadedTasks: ServicioTask[] = data.tasks || []
+      const cola = await listarCola()
+      const loadedTasks = aplicarCola((data.tasks || []) as ServicioTask[], cola)
       setTasks(loadedTasks)
       setStats(data.stats || null)
-      // Init step state from DB (progreso + completados)
+      // Init step state from DB (progreso + completados) y de lo que sigue
+      // en la cola del celular sin subir
       setServiceSteps(prev => {
         const next = { ...prev }
+        for (const [id, step] of Object.entries(pasosDeCola(loadedTasks, cola))) {
+          const numId = Number(id)
+          if ((next[numId] ?? -1) < step) next[numId] = step
+        }
         for (const [id, step] of Object.entries(data.servicioProgreso ?? {})) {
           const numId = Number(id)
           if ((prev[numId] ?? -1) < (step as number)) next[numId] = step as number
@@ -484,36 +514,82 @@ export default function ConductorServiciosPage() {
     return id
   }, [conductorUserId])
 
-  // Escrituras de avance en fila (una tras otra) y con reintentos. Antes se
-  // disparaban sin esperar: con mala señal se perdían o llegaban
-  // desordenadas (el "paso 5" pisando al "paso 6"), y al reabrir la app el
-  // servicio volvía a un hito ya marcado.
-  const progresoQueueRef = useRef<Promise<void>>(Promise.resolve())
-  const guardarProgreso = useCallback((write: (conductorId: string) => PromiseLike<{ error: unknown }>) => {
-    progresoQueueRef.current = progresoQueueRef.current.then(async () => {
-      for (let i = 0; i < 4; i++) {
-        try {
-          const id = await getConductorId()
-          if (id) {
-            const { error } = await write(id)
-            if (!error) return
-          }
-        } catch {}
-        await new Promise(r => setTimeout(r, 1500 * (i + 1)))
-      }
+  // Todo lo que el conductor marca (hora, ubicación, fotos, avance,
+  // modalidad, finalizar) pasa por la cola del celular (lib/servicios/
+  // colaHitos.ts): se guarda primero en el teléfono y se sube en orden, con
+  // reintentos, apenas hay señal — aunque cierre la app entre medio.
+  const [cola, setCola] = useState<OpCola[]>([])
+  const [online, setOnline] = useState(true)
+  useEffect(() => suscribirCola(setCola), [])
+
+  const currentMonthRef = useRef(currentMonth)
+  currentMonthRef.current = currentMonth
+
+  const sincronizar = useCallback(async () => {
+    const r = await sincronizarCola()
+    // Se trae lo que quedó en Odoo (etapa "En Cliente", "Finalizado", etc.)
+    if (r.procesadas > 0) fetchServicios(currentMonthRef.current, true)
+  }, [fetchServicios])
+
+  // Las operaciones se encolan en el mismo orden en que se piden
+  const encolarRef = useRef<Promise<unknown>>(Promise.resolve())
+  const encolarYSubir = useCallback((crear: (conductorId: string) => NuevaOp): Promise<void> => {
+    const p = encolarRef.current.then(async () => {
+      const id = await getConductorId()
+      if (!id) return
+      await encolar(crear(id))
     })
-  }, [getConductorId])
+    encolarRef.current = p.catch(() => {})
+    return p.then(() => { sincronizar() })
+  }, [getConductorId, sincronizar])
+
+  useEffect(() => {
+    setOnline(navigator.onLine)
+    const alConectar = () => { setOnline(true); sincronizar() }
+    const alDesconectar = () => setOnline(false)
+    window.addEventListener('online', alConectar)
+    window.addEventListener('offline', alDesconectar)
+    sincronizar()
+    return () => {
+      window.removeEventListener('online', alConectar)
+      window.removeEventListener('offline', alDesconectar)
+    }
+  }, [sincronizar])
+
+  // navigator.onLine no siempre avisa (ej. hay "señal" pero no datos): con
+  // algo pendiente se reintenta cada 20 s
+  const hayPendientes = cola.length > 0
+  useEffect(() => {
+    if (!hayPendientes) return
+    const t = setInterval(() => { sincronizar() }, 20000)
+    return () => clearInterval(t)
+  }, [hayPendientes, sincronizar])
+
+  /** Por servicio: hora de qué hitos sigue esperando señal para subirse. */
+  const sinSenalPorTarea = useMemo(() => {
+    const m = new Map<number, Set<string>>()
+    for (const op of cola) {
+      if (op.kind !== 'hito' || !esperandoSenal(op, online)) continue
+      const set = m.get(op.taskId) ?? new Set<string>()
+      set.add(op.field)
+      m.set(op.taskId, set)
+    }
+    return m
+  }, [cola, online])
 
   // Al volver a la app (desbloquear el celular, cambiar de pestaña) se
   // refresca en silencio: si el avance se marcó desde otro dispositivo o
   // pestaña, esta no se queda mostrando un hito viejo.
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === 'visible') fetchServicios(currentMonth, true)
+      if (document.visibilityState === 'visible') {
+        sincronizar()
+        fetchServicios(currentMonth, true)
+      }
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [currentMonth, fetchServicios])
+  }, [currentMonth, fetchServicios, sincronizar])
 
   useEffect(() => {
     if (activeServiceId === null) return
@@ -633,105 +709,57 @@ export default function ConductorServiciosPage() {
     const stepsLen = stepsArr.length
     setServiceSteps(prev => ({ ...prev, [taskId]: nextStep }))
 
-    const supabaseClient = createClient()
     if (nextStep >= stepsLen) {
-      // Primero "completado" y recién después se borra el progreso: si se
-      // corta a la mitad, el servicio no puede quedar como "sin iniciar".
       const codigo = task.name.includes(' - ') ? task.name.split(' - ')[0] : task.name
-      guardarProgreso(id => supabaseClient.from('conductor_servicios_completados')
-        .upsert({ conductor_id: id, servicio_id: taskId, servicio_nombre: codigo }))
-      guardarProgreso(id => supabaseClient.from('conductor_servicios_progreso')
-        .delete().eq('conductor_id', id).eq('servicio_id', taskId))
+      encolarYSubir(conductorId => ({ kind: 'completado', taskId, conductorId, codigo, hecho: {} }))
+      // Acabada en PayBox ⇒ "Servicio Finalizado" en Odoo, siempre — también
+      // cuando la devolución quedó en manos de otro conductor (cola de
+      // cochera): esa devolución sigue abierta en su propia subtarea.
+      encolarYSubir(conductorId => ({ kind: 'finalizar', taskId, conductorId }))
     } else {
-      guardarProgreso(id => supabaseClient.from('conductor_servicios_progreso')
-        .upsert({ conductor_id: id, servicio_id: taskId, step_actual: nextStep, updated_at: new Date().toISOString() }))
-    }
-
-    // Acabada en PayBox ⇒ "Servicio Finalizado" en Odoo, siempre — también
-    // cuando la devolución quedó en manos de otro conductor (cola de
-    // cochera): esa devolución sigue abierta en su propia subtarea. Se
-    // reintenta porque si falla nadie se entera y la etapa queda atrasada.
-    if (nextStep >= stepsLen) finalizarEnOdoo(taskId)
-  }
-
-  const finalizarEnOdoo = async (taskId: number, intentos = 3) => {
-    for (let i = 0; i < intentos; i++) {
-      try {
-        const res = await fetch('/api/servicios', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: taskId, action: 'finalize' }),
-        })
-        const data = await res.json()
-        if (res.ok && data.stageId) {
-          setTasks(prev => prev.map(t =>
-            t.id === taskId ? { ...t, stage_id: [data.stageId, data.stageName] as [number, string] } : t
-          ))
-          return
-        }
-      } catch {}
-      await new Promise(r => setTimeout(r, 2000 * (i + 1)))
+      encolarYSubir(conductorId => ({ kind: 'progreso', taskId, conductorId, step: nextStep }))
     }
   }
 
-  // Write hito time + GPS to Odoo/Supabase, attach photos if any, then advance
-  const performMarkStep = async (task: ServicioTask, stepIndex: number, hito: HitoDef, fotoUrls: string[]) => {
+  // Guarda la hora, la ubicación y las fotos del hito en el celular y avanza
+  // al siguiente paso al toque; la subida a Odoo/Supabase la hace la cola
+  // (ahora mismo si hay señal, o cuando vuelva).
+  const performMarkStep = async (task: ServicioTask, stepIndex: number, hito: HitoDef, files: File[]) => {
     const taskId = task.id
     setSaving(true)
     try {
-      const value = nowAsOdooFloat()
-
-      const [res, location] = await Promise.all([
-        fetch('/api/servicios', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: taskId, fields: { [hito.field]: value } }),
-        }),
+      // La hora es la del momento en que marca, no la de cuando se suba
+      const valor = nowAsOdooFloat()
+      const marcadoEn = new Date().toISOString()
+      // El GPS funciona sin internet
+      const [ubicacion, fotos] = await Promise.all([
         getLocation(),
+        Promise.all(files.map(f => compressImage(f).catch(() => f))),
       ])
 
-      if (res.ok) {
-        const data = await res.json().catch(() => ({}))
-        setTasks(prev => prev.map(t => t.id === taskId ? {
-          ...t,
-          [hito.field]: value,
-          ...(data.stageId ? { stage_id: [data.stageId, data.stageName] as [number, string] } : {}),
-        } : t))
-      }
+      await encolarYSubir(conductorId => ({
+        kind: 'hito',
+        taskId,
+        conductorId,
+        stepIndex,
+        hitoKey: hito.key,
+        hitoLabel: hito.label,
+        field: hito.field,
+        tipoServicio: detectTipoServicio(task),
+        valor,
+        marcadoEn,
+        ubicacion,
+        ubicacionId: '',
+        fotos,
+        fotoIds: [],
+        hecho: {},
+      } satisfies Omit<OpHito, 'id' | 'creadoEn' | 'orden' | 'intentos'>))
 
-      if (location) {
-        createClient().from('service_locations').insert({
-          task_id: taskId,
-          step_index: stepIndex,
-          step_label: hito.label,
-          lat: location.lat,
-          lng: location.lng,
-          accuracy: location.accuracy,
-        }).then(() => {})
-      }
-
-      const fotoConductorId = fotoUrls.length > 0 ? await getConductorId() : null
-      if (fotoUrls.length > 0 && fotoConductorId) {
-        createClient().from('conductor_servicio_hito_fotos').insert(
-          fotoUrls.map(url => ({
-            conductor_id: fotoConductorId,
-            servicio_id: taskId,
-            tipo_servicio: detectTipoServicio(task),
-            hito_key: hito.key,
-            hito_label: hito.label,
-            foto_url: url,
-            lat: location?.lat ?? null,
-            lng: location?.lng ?? null,
-          }))
-        ).then(() => {})
-      }
-
-      advanceStepOrAskModalidad(task, stepIndex, hito)
-    } catch {
-      advanceStepOrAskModalidad(task, stepIndex, hito)
+      setTasks(prev => prev.map(t => (t.id === taskId ? { ...t, [hito.field]: valor } : t)))
     } finally {
       setSaving(false)
     }
+    advanceStepOrAskModalidad(task, stepIndex, hito)
   }
 
   // ── Modalidad de devolución (SOLO importación) ────────────────────────────
@@ -784,14 +812,13 @@ export default function ConductorServiciosPage() {
 
     setModalidadSaving(true)
     try {
-      await fetch('/api/servicios', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: taskId, fields: { [MODALIDAD_DEVOLUCION_FIELD]: modalidad } }),
-      })
+      // Va por la cola: sin señal se sube después (Odoo crea la subtarea de
+      // devolución recién cuando le llega). Si algo falla seguimos igual:
+      // mejor no trabar al conductor, se puede corregir desde Odoo.
+      await encolarYSubir(conductorId => ({
+        kind: 'campos', taskId, conductorId, fields: { [MODALIDAD_DEVOLUCION_FIELD]: modalidad },
+      }))
     } catch {
-      // si falla la escritura seguimos igual: mejor no trabar al conductor,
-      // la modalidad se puede corregir después desde Odoo.
     } finally {
       setModalidadSaving(false)
     }
@@ -810,8 +837,7 @@ export default function ConductorServiciosPage() {
       setServiceSteps(prev => ({ ...prev, [taskId]: 0 }))
       setActiveServiceId(taskId)
       setPendingConfirm(null)
-      guardarProgreso(id => createClient().from('conductor_servicios_progreso')
-        .upsert({ conductor_id: id, servicio_id: taskId, step_actual: 0, updated_at: new Date().toISOString() }))
+      encolarYSubir(conductorId => ({ kind: 'progreso', taskId, conductorId, step: 0 }))
       return
     }
 
@@ -821,7 +847,11 @@ export default function ConductorServiciosPage() {
     if (!task || !hito) return
 
     if (action === 'mark') {
-      await performMarkStep(task, stepIndex, hito, [])
+      try {
+        await performMarkStep(task, stepIndex, hito, [])
+      } catch {
+        alert('No se pudo guardar la marca. Inténtalo de nuevo.')
+      }
     } else if (action === 'skip') {
       advanceStepOrAskModalidad(task, stepIndex, hito)
     }
@@ -867,15 +897,9 @@ export default function ConductorServiciosPage() {
 
     setPhotoSubmitting(true)
     try {
-      const urls: string[] = []
-      if (!skipPhoto) {
-        for (const file of photoFiles) {
-          urls.push(await uploadHitoFoto(taskId, hito.key, file))
-        }
-      }
-      await performMarkStep(task, stepIndex, hito, urls)
+      await performMarkStep(task, stepIndex, hito, skipPhoto ? [] : photoFiles)
     } catch {
-      alert('Error al subir la foto. Inténtalo de nuevo.')
+      alert('No se pudo guardar la marca. Inténtalo de nuevo.')
     } finally {
       setPhotoSubmitting(false)
       setPhotoStepFor(null)
@@ -1130,17 +1154,7 @@ export default function ConductorServiciosPage() {
                     </div>
                   ))}
                   {newGasto.previews.length < 2 && (
-                    <label className="w-16 h-16 rounded-lg border-2 border-dashed border-[#f5a623]/40 flex flex-col items-center justify-center gap-0.5 cursor-pointer hover:border-[#f5a623] transition-colors">
-                      <Camera className="h-4 w-4 text-[#f5a623]/60" />
-                      <span className="text-[9px] text-[#f5a623]/60 font-medium">Foto</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        className="hidden"
-                        onChange={handleGastoFileChange}
-                      />
-                    </label>
+                    <BotonesFoto onChange={handleGastoFileChange} multiple />
                   )}
                 </div>
               </div>
@@ -1282,6 +1296,14 @@ export default function ConductorServiciosPage() {
 
         {/* Scrollable detail */}
         <div className="flex-1 overflow-y-auto px-4 space-y-3 pb-4">
+          {sinSenalPorTarea.has(task.id) && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-100 bg-red-50 px-3 py-2">
+              <WifiOff className="h-3.5 w-3.5 text-red-500 shrink-0 mt-0.5" />
+              <p className="text-[11px] text-red-600 leading-snug">
+                Sin señal: tus marcas (hora, ubicación y fotos) quedaron guardadas en el celular y se subirán solas al tener internet.
+              </p>
+            </div>
+          )}
           {/* Service name + meta */}
           <div className="bg-white rounded-2xl px-4 py-3 border border-gray-100 space-y-2">
             <div className="flex items-center gap-2 flex-wrap">
@@ -1346,15 +1368,20 @@ export default function ConductorServiciosPage() {
               {tiempos.map((t, i) => (
                 <div
                   key={t.label}
-                  className={`flex items-center justify-between px-3.5 py-2 ${i === currentStep ? 'bg-amber-50' : ''}`}
+                  className={`px-3.5 py-2 ${i === currentStep ? 'bg-amber-50' : ''}`}
                 >
-                  <div className="flex items-center gap-2">
-                    {i < currentStep && <CheckCircle2 className="h-3 w-3 text-emerald-500 shrink-0" />}
-                    {i === currentStep && <span className="w-1.5 h-1.5 rounded-full bg-[#f5a623] shrink-0" />}
-                    {i > currentStep && <span className="w-1.5 h-1.5 rounded-full bg-gray-200 shrink-0" />}
-                    <span className={`text-xs ${i === currentStep ? 'font-semibold text-[#1a2332]' : 'text-gray-400'}`}>{t.label}</span>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      {i < currentStep && <CheckCircle2 className="h-3 w-3 text-emerald-500 shrink-0" />}
+                      {i === currentStep && <span className="w-1.5 h-1.5 rounded-full bg-[#f5a623] shrink-0" />}
+                      {i > currentStep && <span className="w-1.5 h-1.5 rounded-full bg-gray-200 shrink-0" />}
+                      <span className={`text-xs ${i === currentStep ? 'font-semibold text-[#1a2332]' : 'text-gray-400'}`}>{t.label}</span>
+                    </div>
+                    <span className="text-xs font-bold text-[#1a2332] tabular-nums">{t.value}</span>
                   </div>
-                  <span className="text-xs font-bold text-[#1a2332] tabular-nums">{t.value}</span>
+                  {sinSenalPorTarea.get(task.id)?.has(t.field) && (
+                    <p className="text-[10px] text-red-500 text-right mt-0.5">{TEXTO_SIN_SENAL}</p>
+                  )}
                 </div>
               ))}
             </div>
@@ -1774,9 +1801,14 @@ export default function ConductorServiciosPage() {
                     </div>
                     <div className="divide-y divide-gray-50">
                       {tiempos.map(t => (
-                        <div key={t.label} className="flex items-center justify-between px-3.5 py-2">
-                          <span className="text-xs text-gray-400">{t.label}</span>
-                          <span className="text-xs font-bold text-[#1a2332] tabular-nums">{t.value}</span>
+                        <div key={t.label} className="px-3.5 py-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs text-gray-400">{t.label}</span>
+                            <span className="text-xs font-bold text-[#1a2332] tabular-nums">{t.value}</span>
+                          </div>
+                          {sinSenalPorTarea.get(task.id)?.has(t.field) && (
+                            <p className="text-[10px] text-red-500 text-right mt-0.5">{TEXTO_SIN_SENAL}</p>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1907,13 +1939,7 @@ function PhotoStepPanel({ hito, previews, submitting, onFileChange, onRemoveFile
             </button>
           </div>
         ))}
-        {previews.length < 3 && (
-          <label className="w-16 h-16 rounded-lg border-2 border-dashed border-[#f5a623]/40 flex flex-col items-center justify-center gap-0.5 cursor-pointer hover:border-[#f5a623] transition-colors">
-            <Camera className="h-4 w-4 text-[#f5a623]/60" />
-            <span className="text-[9px] text-[#f5a623]/60 font-medium">Foto</span>
-            <input type="file" accept="image/*" capture="environment" className="hidden" onChange={onFileChange} />
-          </label>
-        )}
+        {previews.length < 3 && <BotonesFoto onChange={onFileChange} multiple />}
       </div>
 
       <div className="flex gap-2">
@@ -1922,7 +1948,7 @@ function PhotoStepPanel({ hito, previews, submitting, onFileChange, onRemoveFile
           disabled={submitting || !canConfirm}
           className="flex-1 py-2.5 rounded-xl bg-[#f5a623] text-white text-sm font-bold disabled:opacity-50 active:scale-95 transition-transform"
         >
-          {submitting ? 'Subiendo...' : 'Confirmar hito'}
+          {submitting ? 'Guardando...' : 'Confirmar hito'}
         </button>
         <button
           onClick={onCancel}

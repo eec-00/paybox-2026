@@ -1,9 +1,10 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Camera, CheckCircle2, Loader2, MapPin, Moon, X } from 'lucide-react'
+import { CheckCircle2, Loader2, MapPin, Moon, X } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { compressImage } from '@/lib/image/compress'
+import { BotonesFoto } from '@/components/conductor/BotonesFoto'
 import { urlArchivo } from '@/lib/archivos'
 import {
   ERROR_SIN_UBICACION, ESTADO_PERNOCTE_LABEL, MAX_EVIDENCIAS, MOTIVOS_PERNOCTE, type EstadoPernocte, type MotivoPernocte,
@@ -221,10 +222,7 @@ export function PernocteCard({ servicioId, conductorId, enCurso }: { servicioId:
                   </div>
                 ))}
                 {fotos.length < MAX_EVIDENCIAS && (
-                  <label className="w-16 h-16 rounded-lg border border-dashed border-gray-300 flex items-center justify-center cursor-pointer">
-                    <Camera className="h-5 w-5 text-gray-400" />
-                    <input type="file" accept="image/*" capture="environment" multiple onChange={elegirFotos} className="hidden" />
-                  </label>
+                  <BotonesFoto onChange={elegirFotos} multiple tono="gris" />
                 )}
               </div>
             </div>
