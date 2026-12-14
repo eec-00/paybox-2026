@@ -189,7 +189,7 @@ export async function GET(req: NextRequest) {
 
     const [{ data: completados }, { data: progreso }] = await Promise.all([
       supabase.from('conductor_servicios_completados').select('servicio_id').eq('conductor_id', user.id),
-      supabase.from('conductor_servicios_progreso').select('servicio_id, step_actual').eq('conductor_id', user.id),
+      supabase.from('conductor_servicios_progreso').select('servicio_id, step_actual, updated_at').eq('conductor_id', user.id),
     ])
 
     // Si alguien de la oficina ya lo pasó a "Servicio Finalizado" en Odoo, para
@@ -199,8 +199,10 @@ export async function GET(req: NextRequest) {
       ...(tasks as any[]).filter(t => finalizadoPorEtapa(t)).map(t => t.id as number),
     ])]
     const servicioProgreso: Record<number, number> = {}
-    for (const p of (progreso ?? []) as { servicio_id: number; step_actual: number }[]) {
+    const ultimoAvance: Record<number, string | null> = {}
+    for (const p of (progreso ?? []) as { servicio_id: number; step_actual: number; updated_at: string | null }[]) {
       servicioProgreso[p.servicio_id] = p.step_actual
+      ultimoAvance[p.servicio_id] = p.updated_at
     }
 
     // Piso desde Odoo: la hora de cada hito se escribe en Odoo desde el
@@ -230,21 +232,35 @@ export async function GET(req: NextRequest) {
     // la app solo veía los del mes y lo dejaba iniciar otro: un conductor
     // nunca debe tener dos servicios en curso a la vez.
     const enMes = new Set((tasks as { id: number }[]).map(t => t.id))
+    // Solo los que tuvieron avance en los últimos días: un servicio que
+    // alguien inició hace meses y nunca cerró (ej. S02638 de septiembre) es
+    // un registro colgado, no un servicio en curso — no debe trabar al
+    // conductor. Esos se limpian desde el panel con "Reiniciar servicio".
+    const DIAS_EN_CURSO = 7
+    const desde = Date.now() - DIAS_EN_CURSO * 86400000
     const idsFuera = Object.keys(servicioProgreso).map(Number)
       .filter(id => !enMes.has(id) && !completedSet.has(id))
+      .filter(id => {
+        const f = ultimoAvance[id]
+        return !!f && Date.parse(f) >= desde
+      })
     let enCursoFuera: { id: number; name: string; fecha: string | null; step: number }[] = []
     if (idsFuera.length > 0) {
       try {
         type TareaFuera = {
           id: number; name: string; stage_id: [number, string] | false; create_date?: string
+          active?: boolean; project_id?: [number, string] | false
           x_studio_conductor: [number, string] | string | false; x_studio_fecha_de_la_programacin?: string | false
         }
         const fuera = await odooCall<TareaFuera[]>(
           uid, 'project.task', 'read', [idsFuera],
-          { fields: ['name', 'stage_id', 'x_studio_conductor', 'create_date', ...(validExtraFields.includes('x_studio_fecha_de_la_programacin') ? ['x_studio_fecha_de_la_programacin'] : [])] }
+          { fields: ['name', 'stage_id', 'x_studio_conductor', 'create_date', 'active', 'project_id', ...(validExtraFields.includes('x_studio_fecha_de_la_programacin') ? ['x_studio_fecha_de_la_programacin'] : [])] }
         )
         enCursoFuera = fuera
           .filter(t => {
+            // Archivado o movido a otro proyecto: para todos ya "no existe"
+            if (t.active === false) return false
+            if (Array.isArray(t.project_id) && t.project_id[0] !== projectId) return false
             // Cerrado en Odoo (finalizado, facturado, cancelado): la fila de
             // progreso quedó colgada, no cuenta como "en curso".
             const etapa = Array.isArray(t.stage_id) ? String(t.stage_id[1]).toLowerCase() : ''
