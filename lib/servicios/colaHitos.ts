@@ -47,6 +47,10 @@ export interface OpHito extends OpBase {
   /** ISO del momento en que el conductor marcó */
   marcadoEn: string
   ubicacion: GeoUbicacion | null
+  /** Mientras el GPS responde, la marca ya está guardada pero no se sube
+   * hasta esta hora (ISO) o hasta que llegue la ubicación. Si la app se
+   * cierra antes, se sube igual sin ubicación. */
+  ubicacionPendienteHasta?: string
   ubicacionId: string
   fotos: File[]
   fotoIds: string[]
@@ -211,6 +215,19 @@ export async function encolar(op: NuevaOp): Promise<OpCola> {
   const guardada = await guardar(completa)
   notificar()
   return guardada
+}
+
+/** Completa la ubicación de una marca ya guardada. Si ya venció la espera,
+ * no se toca (la marca pudo empezar a subirse sin ubicación). */
+export async function ponerUbicacion(op: OpCola, ubicacion: GeoUbicacion | null) {
+  if (op.kind !== 'hito') return
+  const actual = (await listarCola()).find(o => o.id === op.id)
+  if (!actual || actual.kind !== 'hito' || !actual.ubicacionPendienteHasta) return
+  if (Date.now() >= Date.parse(actual.ubicacionPendienteHasta)) return
+  actual.ubicacion = ubicacion
+  delete actual.ubicacionPendienteHasta
+  await guardar(actual)
+  notificar()
 }
 
 // ─── Envío ───────────────────────────────────────────────────────────────────
@@ -418,6 +435,12 @@ async function procesar(): Promise<ResultadoSync> {
   for (const op of ops) {
     // Marcas de otro conductor que usó este celular: quedan para cuando él entre.
     if (op.conductorId !== uid || cortado) { pendientes++; continue }
+    // Esperando el GPS: no se sube aún, y lo de atrás tampoco (orden)
+    if (op.kind === 'hito' && op.ubicacionPendienteHasta && Date.now() < Date.parse(op.ubicacionPendienteHasta)) {
+      pendientes++
+      cortado = true
+      continue
+    }
     try {
       await ejecutar(op, async o => { await guardar(o) })
       await borrar(op)

@@ -15,10 +15,11 @@ import {
   MODALIDAD_DEVOLUCION_FIELD, MODALIDAD_MISMO_CONDUCTOR, MODALIDAD_OTRO_CONDUCTOR,
 } from '@/lib/servicios/hitos'
 import { compressImage } from '@/lib/image/compress'
+import { toast } from 'sonner'
 import { PernocteCard } from '@/components/conductor/PernocteCard'
 import { BotonesFoto } from '@/components/conductor/BotonesFoto'
 import {
-  encolar, listarCola, sincronizarCola, suscribirCola, esperandoSenal,
+  encolar, listarCola, sincronizarCola, suscribirCola, esperandoSenal, ponerUbicacion,
   type OpCola, type OpHito, type NuevaOp,
 } from '@/lib/servicios/colaHitos'
 
@@ -293,6 +294,33 @@ function pasosDeCola(tasks: ServicioTask[], cola: OpCola[]): Record<number, numb
 
 const TEXTO_SIN_SENAL = '(Sin señal, se subirá al tener internet)'
 
+/** Servicio que el conductor dejó en curso en otro mes (lo manda el servidor). */
+type EnCursoFuera = { id: number; name: string; fecha: string | null; step: number }
+
+/** Lo que devuelve una carga de servicios, para decidir sin esperar al render. */
+type Snapshot = { tasks: ServicioTask[]; pasos: Record<number, number>; fuera: EnCursoFuera[]; cola: OpCola[] }
+
+/** ¿Hay OTRO servicio en curso (en este mes, en otro mes, o iniciado sin señal)?
+ * Un conductor nunca debe tener dos servicios en curso a la vez. */
+function otroEnCurso(taskId: number, snap: Snapshot): { id: number; nombre: string } | null {
+  for (const t of snap.tasks) {
+    if (t.id === taskId) continue
+    const step = snap.pasos[t.id] ?? -1
+    if (step >= 0 && step < getSteps(t).length) return { id: t.id, nombre: t.name }
+  }
+  const f = snap.fuera.find(e => e.id !== taskId)
+  if (f) return { id: f.id, nombre: f.name }
+  // Iniciado sin señal desde otro mes: está en la cola pero no en la lista
+  const enLista = new Set(snap.tasks.map(t => t.id))
+  const cerrados = new Set(snap.cola.filter(o => o.kind === 'completado').map(o => o.taskId))
+  const op = snap.cola.find(o => o.kind === 'progreso' && o.taskId !== taskId && !enLista.has(o.taskId) && !cerrados.has(o.taskId))
+  return op ? { id: op.taskId, nombre: `servicio #${op.taskId}` } : null
+}
+
+function codigoServicio(nombre: string): string {
+  return nombre.includes(' - ') ? nombre.split(' - ')[0] : nombre
+}
+
 // ─── Guias Section ───────────────────────────────────────────────────────────
 
 interface OdooAttachment {
@@ -452,7 +480,9 @@ export default function ConductorServiciosPage() {
   const [servicioGastosMap, setServicioGastosMap] = useState<Record<number, GastoExistente[]>>({})
   const [loadingGastosMap, setLoadingGastosMap] = useState<Record<number, boolean>>({})
 
-  const fetchServicios = useCallback(async (month: string, silent = false) => {
+  const [enCursoFuera, setEnCursoFuera] = useState<EnCursoFuera[]>([])
+
+  const fetchServicios = useCallback(async (month: string, silent = false): Promise<Snapshot | null> => {
     if (!silent) {
       setLoading(true)
       setError(null)
@@ -465,6 +495,8 @@ export default function ConductorServiciosPage() {
       const loadedTasks = aplicarCola((data.tasks || []) as ServicioTask[], cola)
       setTasks(loadedTasks)
       setStats(data.stats || null)
+      const fuera = (data.enCursoFuera ?? []) as EnCursoFuera[]
+      setEnCursoFuera(fuera)
       // Init step state from DB (progreso + completados) y de lo que sigue
       // en la cola del celular sin subir
       setServiceSteps(prev => {
@@ -483,8 +515,18 @@ export default function ConductorServiciosPage() {
         }
         return next
       })
+      const pasos: Record<number, number> = { ...(data.servicioProgreso ?? {}) }
+      for (const [id, step] of Object.entries(pasosDeCola(loadedTasks, cola))) {
+        if ((pasos[Number(id)] ?? -1) < step) pasos[Number(id)] = step
+      }
+      for (const id of (data.completedServiceIds ?? []) as number[]) {
+        const t = loadedTasks.find(x => x.id === id)
+        pasos[id] = t ? getSteps(t).length : 99
+      }
+      return { tasks: loadedTasks, pasos, fuera, cola }
     } catch (e: any) {
       if (!silent) setError(e.message)
+      return null
     } finally {
       if (!silent) setLoading(false)
     }
@@ -533,14 +575,14 @@ export default function ConductorServiciosPage() {
 
   // Las operaciones se encolan en el mismo orden en que se piden
   const encolarRef = useRef<Promise<unknown>>(Promise.resolve())
-  const encolarYSubir = useCallback((crear: (conductorId: string) => NuevaOp): Promise<void> => {
+  const encolarYSubir = useCallback((crear: (conductorId: string) => NuevaOp): Promise<OpCola | null> => {
     const p = encolarRef.current.then(async () => {
       const id = await getConductorId()
-      if (!id) return
-      await encolar(crear(id))
+      if (!id) return null
+      return encolar(crear(id))
     })
     encolarRef.current = p.catch(() => {})
-    return p.then(() => { sincronizar() })
+    return p.then(op => { sincronizar(); return op })
   }, [getConductorId, sincronizar])
 
   useEffect(() => {
@@ -601,6 +643,23 @@ export default function ConductorServiciosPage() {
     }
   }, [activeServiceId, serviceSteps, tasks])
 
+  // "Continuar" de un servicio en curso de otro mes: se va a ese mes y se abre
+  // apenas carga
+  const [abrirAlCargar, setAbrirAlCargar] = useState<number | null>(null)
+  const irAServicioFuera = (e: EnCursoFuera) => {
+    const mes = e.fecha?.slice(0, 7)
+    if (!mes) return
+    setAbrirAlCargar(e.id)
+    if (mes !== currentMonth) setCurrentMonth(mes)
+  }
+  useEffect(() => {
+    if (abrirAlCargar === null || loading) return
+    if (tasks.some(t => t.id === abrirAlCargar)) {
+      setActiveServiceId(abrirAlCargar)
+      setAbrirAlCargar(null)
+    }
+  }, [abrirAlCargar, tasks, loading])
+
   const prevMonth = () => {
     const d = parseMonth(currentMonth)
     d.setMonth(d.getMonth() - 1)
@@ -641,7 +700,29 @@ export default function ConductorServiciosPage() {
     }
   }, [locationBlockedFor])
 
+  // Estado más reciente para revisar sin depender del render
+  const snapshotLocalRef = useRef<Snapshot>({ tasks: [], pasos: {}, fuera: [], cola: [] })
+  snapshotLocalRef.current = { tasks, pasos: serviceSteps, fuera: enCursoFuera, cola }
+
+  /** Antes de iniciar se vuelve a preguntar al servidor (puede haber iniciado
+   * otro servicio desde otro celular o pestaña). Sin señal se decide con lo
+   * que ya se tiene en el celular. */
+  const revisarOtroEnCurso = useCallback(async (taskId: number) => {
+    const local = otroEnCurso(taskId, snapshotLocalRef.current)
+    if (local) return local
+    const fresco = await Promise.race([
+      fetchServicios(currentMonthRef.current, true),
+      new Promise<null>(r => setTimeout(() => r(null), 6000)),
+    ])
+    return fresco ? otroEnCurso(taskId, fresco) : null
+  }, [fetchServicios])
+
   const handleStartWithLocationCheck = useCallback(async (taskId: number) => {
+    const otro = await revisarOtroEnCurso(taskId)
+    if (otro) {
+      toast.error(`Ya tienes un servicio en curso (${codigoServicio(otro.nombre)}). Termínalo antes de iniciar otro.`)
+      return
+    }
     if (!navigator.geolocation) {
       setLocationBlockedFor({ taskId })
       setLocationPermState('denied')
@@ -661,7 +742,7 @@ export default function ConductorServiciosPage() {
     // No Permissions API (Firefox) — show modal, try on click
     setLocationBlockedFor({ taskId })
     setLocationPermState('prompt')
-  }, [attachPermissionWatcher])
+  }, [attachPermissionWatcher, revisarOtroEnCurso])
 
   const handleRequestLocation = useCallback(async () => {
     if (!locationBlockedFor) return
@@ -721,23 +802,21 @@ export default function ConductorServiciosPage() {
     }
   }
 
-  // Guarda la hora, la ubicación y las fotos del hito en el celular y avanza
-  // al siguiente paso al toque; la subida a Odoo/Supabase la hace la cola
-  // (ahora mismo si hay señal, o cuando vuelva).
+  // Guarda la hora y las fotos del hito en el celular AL TOQUE (antes de
+  // esperar al GPS) y avanza al siguiente paso; la subida a Odoo/Supabase la
+  // hace la cola (ahora mismo si hay señal, o cuando vuelva). Así, aunque el
+  // conductor bloquee o cierre el celular apenas marca, la hora no se pierde.
   const performMarkStep = async (task: ServicioTask, stepIndex: number, hito: HitoDef, files: File[]) => {
     const taskId = task.id
     setSaving(true)
+    let op: OpCola | null = null
     try {
       // La hora es la del momento en que marca, no la de cuando se suba
       const valor = nowAsOdooFloat()
       const marcadoEn = new Date().toISOString()
-      // El GPS funciona sin internet
-      const [ubicacion, fotos] = await Promise.all([
-        getLocation(),
-        Promise.all(files.map(f => compressImage(f).catch(() => f))),
-      ])
+      const fotos = await Promise.all(files.map(f => compressImage(f).catch(() => f)))
 
-      await encolarYSubir(conductorId => ({
+      op = await encolarYSubir(conductorId => ({
         kind: 'hito',
         taskId,
         conductorId,
@@ -748,18 +827,26 @@ export default function ConductorServiciosPage() {
         tipoServicio: detectTipoServicio(task),
         valor,
         marcadoEn,
-        ubicacion,
+        ubicacion: null,
+        ubicacionPendienteHasta: new Date(Date.now() + 12000).toISOString(),
         ubicacionId: '',
         fotos,
         fotoIds: [],
         hecho: {},
       } satisfies Omit<OpHito, 'id' | 'creadoEn' | 'orden' | 'intentos'>))
+      if (!op) throw new Error('Sin sesión')
 
       setTasks(prev => prev.map(t => (t.id === taskId ? { ...t, [hito.field]: valor } : t)))
     } finally {
       setSaving(false)
     }
     advanceStepOrAskModalidad(task, stepIndex, hito)
+
+    // El GPS funciona sin internet; cuando responde se completa la marca
+    const guardada = op
+    getLocation()
+      .then(ubicacion => ponerUbicacion(guardada, ubicacion))
+      .finally(() => { sincronizar() })
   }
 
   // ── Modalidad de devolución (SOLO importación) ────────────────────────────
@@ -834,6 +921,13 @@ export default function ConductorServiciosPage() {
     const { taskId, stepIndex, action } = pendingConfirm
 
     if (action === 'start') {
+      // Última revisión justo al confirmar (pudo cambiar mientras confirmaba)
+      const otro = otroEnCurso(taskId, snapshotLocalRef.current)
+      if (otro) {
+        setPendingConfirm(null)
+        toast.error(`Ya tienes un servicio en curso (${codigoServicio(otro.nombre)}). Termínalo antes de iniciar otro.`)
+        return
+      }
       setServiceSteps(prev => ({ ...prev, [taskId]: 0 }))
       setActiveServiceId(taskId)
       setPendingConfirm(null)
@@ -1608,6 +1702,27 @@ export default function ConductorServiciosPage() {
         </div>
       )}
 
+      {/* Servicio en curso de otro mes: hay que terminarlo antes de iniciar otro */}
+      {inProgressTaskId === null && enCursoFuera.length > 0 && (() => {
+        const e = enCursoFuera[0]
+        return (
+          <button
+            onClick={() => irAServicioFuera(e)}
+            className="w-full flex items-center gap-3 bg-[#f5a623] text-white rounded-2xl px-4 py-3 shadow-sm active:scale-95 transition-transform"
+          >
+            <Play className="h-5 w-5 shrink-0" />
+            <div className="flex-1 min-w-0 text-left">
+              <p className="text-[10px] font-semibold opacity-80 uppercase tracking-wide">
+                Servicio en curso{e.fecha ? ` · ${formatMonthLabel(e.fecha.slice(0, 7))}` : ''}
+              </p>
+              <p className="text-sm font-bold truncate">{codigoServicio(e.name)}</p>
+              <p className="text-[10px] opacity-90">Termínalo antes de iniciar otro</p>
+            </div>
+            <span className="text-xs font-semibold opacity-80">Continuar →</span>
+          </button>
+        )
+      })()}
+
       {/* Continuar servicio rápido */}
       {inProgressTaskId !== null && (() => {
         const t = tasks.find(x => x.id === inProgressTaskId)
@@ -1687,7 +1802,8 @@ export default function ConductorServiciosPage() {
         const taskStep = serviceSteps[task.id] ?? -1
         const isInProgress = taskStep >= 0 && taskStep < taskStepsLen
         const isDone = taskStep >= taskStepsLen
-        const otherInProgress = inProgressTaskId !== null && inProgressTaskId !== task.id
+        const otherInProgress = (inProgressTaskId !== null && inProgressTaskId !== task.id)
+          || enCursoFuera.some(e => e.id !== task.id)
 
         // Confirm pending for this card's "Iniciar" button in list view
         const isConfirmingStart = pendingConfirm?.taskId === task.id && pendingConfirm?.action === 'start'

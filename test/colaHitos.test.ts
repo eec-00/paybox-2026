@@ -45,7 +45,7 @@ globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
   return new Response(JSON.stringify({ ok: true }), { status: 200 })
 }) as typeof fetch
 
-const cola = await import('@/lib/servicios/colaHitos')
+let cola: typeof import('@/lib/servicios/colaHitos')
 
 function hito() {
   return {
@@ -71,9 +71,9 @@ beforeEach(async () => {
   llamadas = []
   sinSenal = false
   fallaUbicacionUnaVez = false
-  // vaciar la cola entre pruebas
-  await cola.sincronizarCola()
-  llamadas = []
+  // Módulo nuevo en cada prueba: cola vacía (en node vive en memoria)
+  vi.resetModules()
+  cola = await import('@/lib/servicios/colaHitos')
 })
 
 describe('cola de marcas', () => {
@@ -122,5 +122,28 @@ describe('cola de marcas', () => {
     const r = await cola.sincronizarCola()
     expect(r).toEqual({ procesadas: 0, pendientes: 1 })
     expect(llamadas).toHaveLength(0)
+  })
+
+  it('la marca queda guardada al toque y espera al GPS antes de subirse', async () => {
+    const op = await cola.encolar({ ...hito(), fotos: [], ubicacion: null, ubicacionPendienteHasta: new Date(Date.now() + 60000).toISOString() })
+    await cola.encolar({ kind: 'progreso', taskId: 7, conductorId: UID, step: 3 })
+    let r = await cola.sincronizarCola()
+    expect(r).toEqual({ procesadas: 0, pendientes: 2 })
+    expect(llamadas).toHaveLength(0)
+    // no cuenta como "sin señal"
+    expect(cola.esperandoSenal((await cola.listarCola())[0], true)).toBe(false)
+
+    await cola.ponerUbicacion(op, { lat: -12.1, lng: -77.1, accuracy: 5 })
+    r = await cola.sincronizarCola()
+    expect(r).toEqual({ procesadas: 2, pendientes: 0 })
+    expect(llamadas.map(l => l.tipo)).toEqual(['odoo', 'service_locations', 'conductor_servicios_progreso'])
+    expect(llamadas[1].datos).toMatchObject({ lat: -12.1 })
+  })
+
+  it('si el GPS nunca responde (app cerrada), se sube igual sin ubicación', async () => {
+    await cola.encolar({ ...hito(), fotos: [], ubicacion: null, ubicacionPendienteHasta: new Date(Date.now() - 1000).toISOString() })
+    const r = await cola.sincronizarCola()
+    expect(r.procesadas).toBe(1)
+    expect(llamadas.map(l => l.tipo)).toEqual(['odoo'])
   })
 })

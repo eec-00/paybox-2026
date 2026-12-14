@@ -225,7 +225,55 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ tasks, stats, month: monthParam, completedServiceIds, servicioProgreso })
+    // Servicios que el conductor dejó en curso y que NO están en el mes que
+    // está viendo (ej. uno programado el 30 que sigue abierto el 1). Sin esto
+    // la app solo veía los del mes y lo dejaba iniciar otro: un conductor
+    // nunca debe tener dos servicios en curso a la vez.
+    const enMes = new Set((tasks as { id: number }[]).map(t => t.id))
+    const idsFuera = Object.keys(servicioProgreso).map(Number)
+      .filter(id => !enMes.has(id) && !completedSet.has(id))
+    let enCursoFuera: { id: number; name: string; fecha: string | null; step: number }[] = []
+    if (idsFuera.length > 0) {
+      try {
+        type TareaFuera = {
+          id: number; name: string; stage_id: [number, string] | false; create_date?: string
+          x_studio_conductor: [number, string] | string | false; x_studio_fecha_de_la_programacin?: string | false
+        }
+        const fuera = await odooCall<TareaFuera[]>(
+          uid, 'project.task', 'read', [idsFuera],
+          { fields: ['name', 'stage_id', 'x_studio_conductor', 'create_date', ...(validExtraFields.includes('x_studio_fecha_de_la_programacin') ? ['x_studio_fecha_de_la_programacin'] : [])] }
+        )
+        enCursoFuera = fuera
+          .filter(t => {
+            // Cerrado en Odoo (finalizado, facturado, cancelado): la fila de
+            // progreso quedó colgada, no cuenta como "en curso".
+            const etapa = Array.isArray(t.stage_id) ? String(t.stage_id[1]).toLowerCase() : ''
+            if (/finaliz|factur|cancel|anulad/.test(etapa)) return false
+            // Reasignado a otro conductor: ya no es suyo.
+            const ref = t.x_studio_conductor
+            if (Array.isArray(ref)) {
+              if (employeeId) return ref[0] === employeeId
+              return String(ref[1]).toLowerCase().includes(employeeName.trim().toLowerCase())
+            }
+            if (typeof ref === 'string') return ref.toLowerCase().includes(employeeName.trim().toLowerCase())
+            return false
+          })
+          .map(t => ({
+            id: t.id as number,
+            name: String(t.name),
+            // Mes en que aparece en la app: fecha de programación, o la de
+            // creación para subtareas sin fecha (mismo criterio que el filtro)
+            fecha: typeof t.x_studio_fecha_de_la_programacin === 'string'
+              ? t.x_studio_fecha_de_la_programacin
+              : typeof t.create_date === 'string' ? t.create_date.slice(0, 10) : null,
+            step: servicioProgreso[t.id] ?? 0,
+          }))
+      } catch (e) {
+        console.error('No se pudieron leer los servicios en curso de otros meses:', e instanceof Error ? e.message : e)
+      }
+    }
+
+    return NextResponse.json({ tasks, stats, month: monthParam, completedServiceIds, servicioProgreso, enCursoFuera })
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err)
     console.error('[conductor/servicios]', msg)
