@@ -308,11 +308,13 @@ function otroEnCurso(taskId: number, snap: Snapshot): { id: number; nombre: stri
     const step = snap.pasos[t.id] ?? -1
     if (step >= 0 && step < getSteps(t).length) return { id: t.id, nombre: t.name }
   }
-  const f = snap.fuera.find(e => e.id !== taskId)
+  // Terminado en el celular pero aún sin subir: el servidor todavía lo cree
+  // en curso, pero ya no cuenta
+  const cerrados = new Set(snap.cola.filter(o => o.kind === 'completado').map(o => o.taskId))
+  const f = snap.fuera.find(e => e.id !== taskId && !cerrados.has(e.id))
   if (f) return { id: f.id, nombre: f.name }
   // Iniciado sin señal desde otro mes: está en la cola pero no en la lista
   const enLista = new Set(snap.tasks.map(t => t.id))
-  const cerrados = new Set(snap.cola.filter(o => o.kind === 'completado').map(o => o.taskId))
   const op = snap.cola.find(o => o.kind === 'progreso' && o.taskId !== taskId && !enLista.has(o.taskId) && !cerrados.has(o.taskId))
   return op ? { id: op.taskId, nombre: `servicio #${op.taskId}` } : null
 }
@@ -480,7 +482,7 @@ export default function ConductorServiciosPage() {
   const [servicioGastosMap, setServicioGastosMap] = useState<Record<number, GastoExistente[]>>({})
   const [loadingGastosMap, setLoadingGastosMap] = useState<Record<number, boolean>>({})
 
-  const [enCursoFuera, setEnCursoFuera] = useState<EnCursoFuera[]>([])
+  const [enCursoFueraServidor, setEnCursoFuera] = useState<EnCursoFuera[]>([])
 
   const fetchServicios = useCallback(async (month: string, silent = false): Promise<Snapshot | null> => {
     if (!silent) {
@@ -606,6 +608,12 @@ export default function ConductorServiciosPage() {
     const t = setInterval(() => { sincronizar() }, 20000)
     return () => clearInterval(t)
   }, [hayPendientes, sincronizar])
+
+  // Los de otro mes que ya se terminaron en el celular (falta subirlo) no cuentan
+  const enCursoFuera = useMemo(() => {
+    const cerrados = new Set(cola.filter(o => o.kind === 'completado').map(o => o.taskId))
+    return enCursoFueraServidor.filter(e => !cerrados.has(e.id))
+  }, [enCursoFueraServidor, cola])
 
   /** Por servicio: hora de qué hitos sigue esperando señal para subirse. */
   const sinSenalPorTarea = useMemo(() => {
