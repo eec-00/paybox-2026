@@ -12,7 +12,7 @@ interface ModuleDef {
 
 const MODULES: ModuleDef[] = [
   { id: 'pagos',          label: 'Módulo de Finanzas',        desc: 'Pagos y Calendario' },
-  { id: 'servicios',      label: 'Módulo de Servicios',      desc: 'Trailers, Flota y Sobrecostos' },
+  { id: 'servicios',      label: 'Módulo de Servicios',      desc: 'Trailers, Flota, Sobrecostos y Ranking' },
   { id: 'automatizacion', label: 'Módulo de Automatización', desc: 'Conductores, Tractos y Carretas' },
   { id: 'rrhh',           label: 'Recursos Humanos',         desc: 'Vacaciones y Asistencia' },
   { id: 'sunat',          label: 'SUNAT',                    desc: 'GRE Transportistas y Bienes Fiscalizables', viewOnly: true },

@@ -20,8 +20,8 @@ interface Modulo {
 const MODULOS: Modulo[] = [
   { id: 'finanzas', label: 'Finanzas', description: 'Resumen, pagos, calendario y gastos de conductores', icon: Wallet,
     paginas: [{ id: 'finanzas-resumen', href: '/finanzas/resumen' }, { id: 'finanzas-pagos', href: '/finanzas/pagos' }, { id: 'finanzas-calendario', href: '/finanzas/calendario' }, { id: 'finanzas-gastos', href: '/finanzas/gastos-conductores' }] },
-  { id: 'servicios', label: 'Servicios', description: 'Trailers, geoenlaces y sobrecostos', icon: Layers,
-    paginas: [{ id: 'servicios-trailers', href: '/servicios/trailers' }, { id: 'servicios-geoenlaces', href: '/servicios/geoenlaces' }, { id: 'servicios-sobrecostos', href: '/servicios/sobrecostos' }] },
+  { id: 'servicios', label: 'Servicios', description: 'Trailers, geoenlaces, sobrecostos y ranking de conductores', icon: Layers,
+    paginas: [{ id: 'servicios-trailers', href: '/servicios/trailers' }, { id: 'servicios-geoenlaces', href: '/servicios/geoenlaces' }, { id: 'servicios-sobrecostos', href: '/servicios/sobrecostos' }, { id: 'servicios-ranking', href: '/servicios/ranking' }] },
   { id: 'automatizacion', label: 'Automatización', description: 'Alertas de vencimientos de conductores, tractos, carretas y facturas', icon: Zap,
     paginas: [{ id: 'automatizacion', href: '/automatizacion/conductores' }] },
   { id: 'rrhh', label: 'Recursos Humanos', description: 'Vacaciones y asistencia de conductores y oficina', icon: Users,

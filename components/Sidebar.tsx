@@ -31,6 +31,7 @@ import {
   Moon,
   Route,
   Building2,
+  BarChart3,
 } from 'lucide-react'
 
 interface FlatItem {
@@ -181,7 +182,7 @@ export function Sidebar({
       id: 'servicios',
       label: 'Servicios',
       icon: Layers,
-      description: 'Trailers, flota y sobrecostos',
+      description: 'Trailers, flota, sobrecostos y ranking',
       adminOnly: false,
       children: [
         {
@@ -209,6 +210,15 @@ export function Sidebar({
           label: 'Sobrecostos (Beta)',
           icon: Timer,
           description: 'Horas de estadía QUIMTIA',
+          adminOnly: false,
+        },
+        {
+          type: 'item',
+          id: 'servicios-ranking',
+          href: '/servicios/ranking',
+          label: 'Ranking conductores',
+          icon: BarChart3,
+          description: 'Servicios por conductor',
           adminOnly: false,
         },
       ],
