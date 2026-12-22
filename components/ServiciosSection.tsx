@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   RefreshCw, Search, XCircle, Truck, Pencil, Info, CornerDownRight, RotateCcw, Loader2, CheckCircle2,
-  Columns, Filter, ArrowUp, ArrowDown, ArrowUpDown, Download, FileSpreadsheet, CalendarRange, SlidersHorizontal, AlertTriangle, FileText, History,
+  Columns, Filter, ArrowUp, ArrowDown, ArrowUpDown, Download, FileSpreadsheet, CalendarRange, SlidersHorizontal, AlertTriangle, FileText, History, ClipboardCheck,
 } from 'lucide-react'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -27,6 +27,7 @@ import { ServiciosEditModal } from '@/components/ServiciosEditModal'
 import { FiltroBuscable } from '@/components/FiltroBuscable'
 import { ServiciosExportDialog } from '@/components/ServiciosExportDialog'
 import { ServiciosResumenDialog } from '@/components/ServiciosResumenDialog'
+import { MarcasRevisarDialog } from '@/components/MarcasRevisarDialog'
 import { tipoServicioLabelFor, TIPOS_SERVICIO } from '@/lib/servicios/hitos'
 import { calcularProgreso, ProgresoBadge, ultimoHitoMarcado, type ProgresoServicio } from '@/lib/servicios/progreso'
 import { guardarListaNavegacion, guardarUrlLista } from '@/lib/servicios/navegacion'
@@ -327,7 +328,7 @@ export function ServiciosSection() {
   // Solo lectura (rol viewer o sin "editar" en Servicios): sin editar/reiniciar/finalizar
   const puedeEditar = usePuedeEditarServicios()
   const progreso = useProgresoServicios()
-  const { progresoMap, completadosSet } = progreso
+  const { progresoMap, completadosSet, cierresMap } = progreso
   const stages: OdooStage[] = lista.data?.stages ?? EMPTY_STAGES
   const validFields = lista.data?.validFields ?? EMPTY_FIELDS
   const loading = lista.loading
@@ -482,6 +483,7 @@ export function ServiciosSection() {
   const [exportEnd, setExportEnd] = useState(todayStr())
   const [customExportOpen, setCustomExportOpen] = useState(false)
   const [resumenOpen, setResumenOpen] = useState(false)
+  const [marcasOpen, setMarcasOpen] = useState(false)
 
   const openExportDialog = (formatKey: ExportClientFormat) => {
     setExportRangeMode('hoy')
@@ -576,8 +578,8 @@ export function ServiciosSection() {
 
   // Calculados una vez por carga de datos (no por fila en cada tecla/orden)
   const progresoCache = useMemo(
-    () => new Map(tasks.map((t) => [t.id, calcularProgreso(t, progresoMap, completadosSet)])),
-    [tasks, progresoMap, completadosSet]
+    () => new Map(tasks.map((t) => [t.id, calcularProgreso(t, progresoMap, completadosSet, cierresMap)])),
+    [tasks, progresoMap, completadosSet, cierresMap]
   )
   const ctx = useMemo<ProgresoCtx>(
     () => ({ progresoMap, completadosSet, cache: progresoCache }),
@@ -785,6 +787,7 @@ export function ServiciosSection() {
       progresoMap={progresoMap}
       completadosSet={completadosSet}
     />
+    <MarcasRevisarDialog open={marcasOpen} onOpenChange={setMarcasOpen} tasks={tasks} />
     <Dialog open={!!exportDialogFormat} onOpenChange={(o) => !o && !exportingFormat && setExportDialogFormat(null)}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
@@ -889,6 +892,17 @@ export function ServiciosSection() {
                   {activeFilterCount}
                 </span>
               )}
+            </Button>
+
+            <Button aria-label="Marcas por revisar"
+              variant="outline"
+              size="sm"
+              className="h-8 gap-1.5"
+              onClick={() => setMarcasOpen(true)}
+              title="Marcas de los conductores que no se guardaron, se saltaron, se hicieron muy seguidas o lejos del lugar"
+            >
+              <ClipboardCheck className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Marcas por revisar</span>
             </Button>
 
             <Button aria-label="Exportar resumen"

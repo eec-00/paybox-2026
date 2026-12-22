@@ -15,9 +15,17 @@
 // los registros llevan un id generado al encolar (un reintento que choca con
 // "ya existe" cuenta como hecho) y lo ya subido de una operación se anota en
 // ella, para no repetirlo si se corta a la mitad.
+//
+// Si el servidor contesta con error:
+//  - Rechazo definitivo (ej. el servicio pasó a otro conductor): la hora no se
+//    pierde, queda en conductor_marcas como "rechazada" y se le avisa al
+//    conductor.
+//  - Error que podría pasar solo: espera ese servicio, los demás siguen
+//    subiendo. Si no pasa en HORAS_ESPERA_SERVIDOR, se trata como rechazo.
 // ============================================================================
 
 import { createClient } from '@/lib/supabase/client'
+import { faltaSql } from './marcas'
 
 export type GeoUbicacion = { lat: number; lng: number; accuracy: number }
 
@@ -33,6 +41,10 @@ interface OpBase {
   /** Intentos fallidos por falta de conexión / error temporal */
   intentos: number
   ultimoError?: string
+  /** Desde cuándo (ISO) y cuántas veces el servidor contestó con error. La
+   * falta de conexión no cuenta. */
+  falloServidorDesde?: string
+  fallosServidor?: number
 }
 
 export interface OpHito extends OpBase {
@@ -54,8 +66,18 @@ export interface OpHito extends OpBase {
   ubicacionId: string
   fotos: File[]
   fotoIds: string[]
+  /** «Saltar»: solo se registra el motivo, no lleva hora, ubicación ni fotos */
+  salto?: boolean
+  // Los que siguen no existen en marcas encoladas con la versión anterior
+  codigo?: string
+  motivo?: string | null
+  lugarEsperado?: string | null
+  segundosDesdeAnterior?: number | null
   hecho: {
     odoo?: boolean
+    /** Por qué el servidor no aceptó la hora */
+    rechazo?: string
+    registro?: boolean
     ubicacion?: boolean
     fotosUrls?: (string | null)[]
     fotosRegistradas?: boolean
@@ -235,8 +257,22 @@ export async function ponerUbicacion(op: OpCola, ubicacion: GeoUbicacion | null)
 /** Error que no se arregla reintentando (ej. el servicio ya no es del conductor). */
 class ErrorPermanente extends Error {}
 
-function esTemporal(status: number) {
-  return status === 0 || status === 401 || status === 408 || status === 429 || status >= 500
+/** No se llegó al servidor, o la sesión venció: lo demás fallaría igual. */
+class ErrorConexion extends Error {}
+
+const HORAS_ESPERA_SERVIDOR = 6
+const FALLOS_MINIMOS = 10
+
+/** ¿Ya se esperó lo suficiente a que el servidor deje de fallar? */
+function seAgotoLaEspera(op: OpCola): boolean {
+  return !!op.falloServidorDesde && (op.fallosServidor ?? 0) >= FALLOS_MINIMOS
+    && Date.now() - Date.parse(op.falloServidorDesde) >= HORAS_ESPERA_SERVIDOR * 3600_000
+}
+
+/** Error según el estado HTTP con que contestó el servidor. */
+function errorHttp(status: number, msg: string): Error {
+  if (!status || status === 401 || status === 408 || status === 429) return new ErrorConexion(msg)
+  return status >= 500 ? new Error(msg) : new ErrorPermanente(msg)
 }
 
 async function postServicios(body: unknown) {
@@ -248,13 +284,11 @@ async function postServicios(body: unknown) {
       body: JSON.stringify(body),
     })
   } catch (e) {
-    throw new Error(`Sin conexión: ${e instanceof Error ? e.message : e}`)
+    throw new ErrorConexion(`Sin conexión: ${e instanceof Error ? e.message : e}`)
   }
   const data = await res.json().catch(() => ({}))
   if (res.ok) return data
-  const msg = `${res.status} ${data?.error ?? ''}`.trim()
-  if (esTemporal(res.status)) throw new Error(msg)
-  throw new ErrorPermanente(msg)
+  throw errorHttp(res.status, `${res.status} ${data?.error ?? ''}`.trim())
 }
 
 type PgError = { code?: string; message?: string } | null
@@ -264,26 +298,125 @@ function revisarPg(error: PgError, contexto: string) {
   if (!error) return
   if (error.code === '23505') return // ya existía: un reintento de algo que sí llegó
   const msg = `${contexto}: ${error.code ?? ''} ${error.message ?? ''}`.trim()
+  // Sin código no contestó la base (red caída); PGRST30x es la sesión vencida.
+  if (!error.code || error.code.startsWith('PGRST30')) throw new ErrorConexion(msg)
   // 42xxx (permisos/RLS, columna inexistente) y 23xxx (restricciones) no se
-  // arreglan reintentando. El resto (red, JWT vencido "PGRST301", 5xx) sí.
-  if (error.code && (error.code.startsWith('42') || error.code.startsWith('23') || error.code.startsWith('22'))) {
+  // arreglan reintentando. El resto sí podría.
+  if (error.code.startsWith('42') || error.code.startsWith('23') || error.code.startsWith('22')) {
     throw new ErrorPermanente(msg)
   }
   throw new Error(msg)
 }
 
-/** Ejecuta un paso; si falla de forma permanente lo registra y lo da por hecho
- * para no trabar el resto (mejor perder una foto que la marca entera). */
-async function paso(fn: () => Promise<void>, descripcion: string) {
+/** Ejecuta un paso. Si no tiene arreglo (o ya se esperó demasiado) devuelve por
+ * qué se descartó, para no trabar el resto: mejor perder una foto que la marca
+ * entera. Si conviene reintentar, lanza el error. */
+async function paso(op: OpCola, fn: () => Promise<void>, descripcion: string): Promise<string | null> {
   try {
     await fn()
+    return null
   } catch (e) {
-    if (e instanceof ErrorPermanente) {
-      console.error(`[cola marcas] ${descripcion} descartado:`, e.message)
-      return
+    const agotado = !(e instanceof ErrorConexion) && seAgotoLaEspera(op)
+    if (e instanceof ErrorPermanente || agotado) {
+      const motivo = (e as Error).message
+      console.error(`[cola marcas] ${descripcion} descartado:`, motivo)
+      return motivo
     }
     throw e
   }
+}
+
+type Registro = {
+  accion: 'marca' | 'salto' | 'modalidad' | 'cierre'
+  capturadoEn: string
+  error?: string
+  hito?: OpHito
+}
+
+/** Deja constancia de la marca en conductor_marcas. La hora de recepción la
+ * pone la base. Devuelve false si todavía no existe la tabla. */
+async function registrar(op: OpCola, r: Registro): Promise<boolean> {
+  const h = r.hito
+  const { error } = await createClient().from('conductor_marcas').insert({
+    id: op.id,
+    conductor_id: op.conductorId,
+    servicio_id: op.taskId,
+    servicio_nombre: h?.codigo ?? null,
+    accion: r.accion,
+    estado: r.error ? 'rechazada' : 'ok',
+    error: r.error ?? null,
+    step_index: h?.stepIndex ?? null,
+    hito_key: h?.hitoKey ?? null,
+    hito_label: h?.hitoLabel ?? null,
+    campo: h?.field ?? null,
+    tipo_servicio: h?.tipoServicio ?? null,
+    valor: h && !h.salto ? h.valor : null,
+    capturado_at: r.capturadoEn,
+    lat: h?.ubicacion?.lat ?? null,
+    lng: h?.ubicacion?.lng ?? null,
+    accuracy: h?.ubicacion?.accuracy ?? null,
+    sin_gps: !!h && !h.salto && !h.ubicacion,
+    lugar_esperado: h?.lugarEsperado ?? null,
+    segundos_desde_anterior: h?.segundosDesdeAnterior ?? null,
+    motivo: h?.motivo ?? null,
+  })
+  if (faltaSql(error)) return false
+  return (await paso(op, async () => revisarPg(error, 'registro de la marca'), 'registro de la marca')) === null
+}
+
+// ─── Avisos al conductor ─────────────────────────────────────────────────────
+
+/** Algo que marcó y el servidor no aceptó. */
+export interface AvisoRechazo {
+  id: string
+  taskId: number
+  conductorId: string
+  codigo: string
+  /** Qué era: el nombre del hito, "Modalidad de devolución"… */
+  que: string
+  valor: number | null
+  /** ¿Quedó anotado para que la oficina lo vea? */
+  registrada: boolean
+}
+
+const CLAVE_RECHAZOS = 'paybox_marcas_rechazadas'
+const rechazosListeners = new Set<(r: AvisoRechazo[]) => void>()
+
+export function listarRechazos(): AvisoRechazo[] {
+  try {
+    return JSON.parse(localStorage.getItem(CLAVE_RECHAZOS) ?? '[]') ?? []
+  } catch {
+    return []
+  }
+}
+
+function guardarRechazos(lista: AvisoRechazo[]) {
+  try { localStorage.setItem(CLAVE_RECHAZOS, JSON.stringify(lista.slice(-20))) } catch {}
+  rechazosListeners.forEach(l => l(lista))
+}
+
+export function suscribirRechazos(cb: (r: AvisoRechazo[]) => void): () => void {
+  rechazosListeners.add(cb)
+  cb(listarRechazos())
+  return () => { rechazosListeners.delete(cb) }
+}
+
+/** El conductor ya vio el aviso. */
+export function descartarRechazos(ids: string[]) {
+  guardarRechazos(listarRechazos().filter(r => !ids.includes(r.id)))
+}
+
+/** Registra en el servidor un rechazo y se lo avisa al conductor. */
+async function rechazar(op: OpCola, r: Registro & { error: string }, que: string) {
+  const registrada = await registrar(op, r)
+  const h = r.hito
+  guardarRechazos([
+    ...listarRechazos().filter(x => x.id !== op.id),
+    {
+      id: op.id, taskId: op.taskId, conductorId: op.conductorId,
+      codigo: h?.codigo ?? `servicio #${op.taskId}`, que, valor: h?.valor ?? null, registrada,
+    },
+  ])
 }
 
 async function ejecutar(op: OpCola, actualizar: (op: OpCola) => Promise<void>) {
@@ -291,14 +424,26 @@ async function ejecutar(op: OpCola, actualizar: (op: OpCola) => Promise<void>) {
 
   switch (op.kind) {
     case 'hito': {
+      if (op.salto) {
+        await registrar(op, { accion: 'salto', capturadoEn: op.marcadoEn, hito: op })
+        return
+      }
       if (!op.hecho.odoo) {
-        await paso(() => postServicios({ id: op.taskId, fields: { [op.field]: op.valor } }), 'hora en Odoo')
+        const rechazo = await paso(op, () => postServicios({ id: op.taskId, fields: { [op.field]: op.valor } }), 'hora en Odoo')
         op.hecho.odoo = true
+        if (rechazo) op.hecho.rechazo = rechazo
+        await actualizar(op)
+      }
+      if (!op.hecho.registro) {
+        const registro = { accion: 'marca' as const, capturadoEn: op.marcadoEn, hito: op }
+        if (op.hecho.rechazo) await rechazar(op, { ...registro, error: op.hecho.rechazo }, op.hitoLabel)
+        else await registrar(op, registro)
+        op.hecho.registro = true
         await actualizar(op)
       }
       if (!op.hecho.ubicacion) {
         if (op.ubicacion) {
-          await paso(async () => {
+          await paso(op, async () => {
             const { error } = await supabase.from('service_locations').insert({
               id: op.ubicacionId,
               task_id: op.taskId,
@@ -322,7 +467,7 @@ async function ejecutar(op: OpCola, actualizar: (op: OpCola) => Promise<void>) {
           const file = op.fotos[i]
           const ext = (file.name?.split('.').pop() || 'jpg').toLowerCase()
           const path = `hitos-servicio/${op.taskId}/${op.hitoKey}-${op.id}-${i}.${ext}`
-          await paso(async () => {
+          await paso(op, async () => {
             const { error } = await supabase.storage.from('comprobantes').upload(path, file, {
               contentType: file.type || 'image/jpeg',
               upsert: false,
@@ -332,8 +477,9 @@ async function ejecutar(op: OpCola, actualizar: (op: OpCola) => Promise<void>) {
               const status = Number(e.status ?? e.statusCode ?? 0)
               const yaExiste = status === 409 || /already exists|duplicate/i.test(e.message ?? '')
               if (!yaExiste) {
-                if (status && !esTemporal(status)) throw new ErrorPermanente(`foto: ${status} ${e.message}`)
-                throw new Error(`foto: ${status} ${e.message}`)
+                const msg = `foto: ${status} ${e.message}`
+                // Storage contesta 400 cuando venció la sesión
+                throw /jwt/i.test(e.message ?? '') ? new ErrorConexion(msg) : errorHttp(status, msg)
               }
             }
             urls[i] = supabase.storage.from('comprobantes').getPublicUrl(path).data.publicUrl
@@ -358,7 +504,7 @@ async function ejecutar(op: OpCola, actualizar: (op: OpCola) => Promise<void>) {
             created_at: op.marcadoEn,
           }))
         if (filas.length > 0) {
-          await paso(async () => {
+          await paso(op, async () => {
             // upsert ignorando duplicados: si una parte ya entró en un intento
             // anterior, el resto igual se inserta
             const { error } = await supabase.from('conductor_servicio_hito_fotos')
@@ -371,12 +517,14 @@ async function ejecutar(op: OpCola, actualizar: (op: OpCola) => Promise<void>) {
       return
     }
 
-    case 'campos':
-      await paso(() => postServicios({ id: op.taskId, fields: op.fields }), 'campos en Odoo')
+    case 'campos': {
+      const error = await paso(op, () => postServicios({ id: op.taskId, fields: op.fields }), 'campos en Odoo')
+      if (error) await rechazar(op, { accion: 'modalidad', capturadoEn: op.creadoEn, error }, 'Quién hace la devolución')
       return
+    }
 
     case 'progreso':
-      await paso(async () => {
+      await paso(op, async () => {
         const { error } = await supabase.from('conductor_servicios_progreso').upsert({
           conductor_id: op.conductorId, servicio_id: op.taskId, step_actual: op.step, updated_at: op.creadoEn,
         })
@@ -388,7 +536,7 @@ async function ejecutar(op: OpCola, actualizar: (op: OpCola) => Promise<void>) {
       // Primero "completado" y recién después se borra el progreso: si se
       // corta a la mitad, el servicio no puede quedar como "sin iniciar".
       if (!op.hecho.completado) {
-        await paso(async () => {
+        await paso(op, async () => {
           const { error } = await supabase.from('conductor_servicios_completados').upsert({
             conductor_id: op.conductorId, servicio_id: op.taskId, servicio_nombre: op.codigo,
           })
@@ -397,16 +545,18 @@ async function ejecutar(op: OpCola, actualizar: (op: OpCola) => Promise<void>) {
         op.hecho.completado = true
         await actualizar(op)
       }
-      await paso(async () => {
+      await paso(op, async () => {
         const { error } = await supabase.from('conductor_servicios_progreso')
           .delete().eq('conductor_id', op.conductorId).eq('servicio_id', op.taskId)
         revisarPg(error, 'borrar progreso')
       }, 'borrar progreso')
       return
 
-    case 'finalizar':
-      await paso(() => postServicios({ id: op.taskId, action: 'finalize' }), 'finalizar en Odoo')
+    case 'finalizar': {
+      const error = await paso(op, () => postServicios({ id: op.taskId, action: 'finalize' }), 'finalizar en Odoo')
+      if (error) await rechazar(op, { accion: 'cierre', capturadoEn: op.creadoEn, error }, 'Cierre del servicio')
       return
+    }
   }
 }
 
@@ -432,13 +582,16 @@ async function procesar(): Promise<ResultadoSync> {
   let procesadas = 0
   let pendientes = 0
   let cortado = false
+  // Servicios con algo trabado: lo de atrás de ese mismo servicio espera (el
+  // progreso del paso 5 no debe llegar antes que el del 4), los demás no.
+  const enEspera = new Set<number>()
   for (const op of ops) {
     // Marcas de otro conductor que usó este celular: quedan para cuando él entre.
-    if (op.conductorId !== uid || cortado) { pendientes++; continue }
-    // Esperando el GPS: no se sube aún, y lo de atrás tampoco (orden)
+    if (op.conductorId !== uid || cortado || enEspera.has(op.taskId)) { pendientes++; continue }
+    // Esperando el GPS: no se sube aún
     if (op.kind === 'hito' && op.ubicacionPendienteHasta && Date.now() < Date.parse(op.ubicacionPendienteHasta)) {
       pendientes++
-      cortado = true
+      enEspera.add(op.taskId)
       continue
     }
     try {
@@ -448,11 +601,15 @@ async function procesar(): Promise<ResultadoSync> {
     } catch (e) {
       op.intentos = (op.intentos ?? 0) + 1
       op.ultimoError = e instanceof Error ? e.message : String(e)
+      if (e instanceof ErrorConexion) {
+        cortado = true
+      } else {
+        op.falloServidorDesde ??= new Date().toISOString()
+        op.fallosServidor = (op.fallosServidor ?? 0) + 1
+        enEspera.add(op.taskId)
+      }
       await guardar(op)
       pendientes++
-      // Sin conexión fallaría todo lo demás igual, y además el orden importa
-      // (el progreso del paso 5 no debe llegar antes que el del 4).
-      cortado = true
     }
     notificar()
   }
@@ -494,4 +651,9 @@ export function sincronizarCola(): Promise<ResultadoSync> {
 /** ¿Esta operación está esperando señal (no solo "subiéndose ahora")? */
 export function esperandoSenal(op: OpCola, online: boolean): boolean {
   return !online || op.intentos > 0
+}
+
+/** ¿Hay señal, pero el servidor contestó con error? (se sigue reintentando) */
+export function fallaServidor(op: OpCola, online: boolean): boolean {
+  return online && !!op.falloServidorDesde
 }

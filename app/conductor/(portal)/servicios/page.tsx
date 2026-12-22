@@ -4,7 +4,7 @@ import { urlArchivo } from '@/lib/archivos'
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import {
   ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
-  Truck, Clock, Building2, RefreshCw, PackageSearch,
+  Truck, Clock, Building2, RefreshCw, PackageSearch, AlertTriangle,
   Play, CheckCircle2, SkipForward, ArrowLeft,
   FileText, Download, Loader2, AlertCircle,
   Receipt, Plus, Trash2, Camera, X, MapPin, WifiOff,
@@ -19,9 +19,12 @@ import { toast } from 'sonner'
 import { PernocteCard } from '@/components/conductor/PernocteCard'
 import { BotonesFoto } from '@/components/conductor/BotonesFoto'
 import {
-  encolar, listarCola, sincronizarCola, suscribirCola, esperandoSenal, ponerUbicacion,
-  type OpCola, type OpHito, type NuevaOp,
+  encolar, listarCola, sincronizarCola, suscribirCola, esperandoSenal, fallaServidor, ponerUbicacion,
+  suscribirRechazos, descartarRechazos,
+  type OpCola, type OpHito, type NuevaOp, type AvisoRechazo,
 } from '@/lib/servicios/colaHitos'
+import { lugarEsperado, MOTIVOS_SALTO, MOTIVOS_SEGUIDA } from '@/lib/servicios/marcas'
+import { anotarMarca, debePedirMotivo, motivoDeTanda, segundosDesdeAnterior } from '@/lib/servicios/ritmoMarcas'
 
 const MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
 
@@ -115,7 +118,7 @@ interface Stats {
   subPorEtapa: Record<string, number>
 }
 
-type PendingConfirm = { taskId: number; stepIndex: number; action: 'start' | 'mark' | 'skip' }
+type PendingConfirm = { taskId: number; stepIndex: number; action: 'start' | 'mark' }
 
 function getMonthStr(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
@@ -128,8 +131,7 @@ function formatMonthLabel(str: string) {
   const [y, m] = str.split('-').map(Number)
   return `${MESES[m - 1]} ${y}`
 }
-function nowAsOdooFloat(): number {
-  const now = new Date()
+function asOdooFloat(now: Date): number {
   return now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600
 }
 
@@ -268,7 +270,7 @@ function aplicarCola(tasks: ServicioTask[], cola: OpCola[]): ServicioTask[] {
   const cambios = new Map<number, Record<string, unknown>>()
   for (const op of cola) {
     const c = cambios.get(op.taskId) ?? {}
-    if (op.kind === 'hito') c[op.field] = op.valor
+    if (op.kind === 'hito' && !op.salto) c[op.field] = op.valor
     else if (op.kind === 'campos') Object.assign(c, op.fields)
     else continue
     cambios.set(op.taskId, c)
@@ -293,6 +295,7 @@ function pasosDeCola(tasks: ServicioTask[], cola: OpCola[]): Record<number, numb
 }
 
 const TEXTO_SIN_SENAL = '(Sin señal, se subirá al tener internet)'
+const TEXTO_FALLA_SERVIDOR = '(Guardada en el celular, reintentando subirla)'
 
 /** Servicio que el conductor dejó en curso en otro mes (lo manda el servidor). */
 type EnCursoFuera = { id: number; name: string; fecha: string | null; step: number }
@@ -615,17 +618,22 @@ export default function ConductorServiciosPage() {
     return enCursoFueraServidor.filter(e => !cerrados.has(e.id))
   }, [enCursoFueraServidor, cola])
 
-  /** Por servicio: hora de qué hitos sigue esperando señal para subirse. */
-  const sinSenalPorTarea = useMemo(() => {
-    const m = new Map<number, Set<string>>()
+  /** Por servicio: qué hitos siguen sin subirse, y el texto que lo explica. */
+  const sinSubirPorTarea = useMemo(() => {
+    const m = new Map<number, Map<string, string>>()
     for (const op of cola) {
-      if (op.kind !== 'hito' || !esperandoSenal(op, online)) continue
-      const set = m.get(op.taskId) ?? new Set<string>()
-      set.add(op.field)
-      m.set(op.taskId, set)
+      if (op.kind !== 'hito' || op.salto || !esperandoSenal(op, online)) continue
+      const campos = m.get(op.taskId) ?? new Map<string, string>()
+      campos.set(op.field, fallaServidor(op, online) ? TEXTO_FALLA_SERVIDOR : TEXTO_SIN_SENAL)
+      m.set(op.taskId, campos)
     }
     return m
   }, [cola, online])
+
+  // Marcas que el servidor no aceptó (ej. el servicio pasó a otro conductor)
+  const [rechazos, setRechazos] = useState<AvisoRechazo[]>([])
+  useEffect(() => suscribirRechazos(setRechazos), [])
+  const misRechazos = rechazos.filter(r => r.conductorId === conductorUserId)
 
   // Al volver a la app (desbloquear el celular, cambiar de pestaña) se
   // refresca en silencio: si el avance se marcó desde otro dispositivo o
@@ -814,14 +822,17 @@ export default function ConductorServiciosPage() {
   // esperar al GPS) y avanza al siguiente paso; la subida a Odoo/Supabase la
   // hace la cola (ahora mismo si hay señal, o cuando vuelva). Así, aunque el
   // conductor bloquee o cierre el celular apenas marca, la hora no se pierde.
-  const performMarkStep = async (task: ServicioTask, stepIndex: number, hito: HitoDef, files: File[]) => {
+  const performMarkStep = async (task: ServicioTask, stepIndex: number, hito: HitoDef, files: File[], motivoDado?: string) => {
     const taskId = task.id
     setSaving(true)
     let op: OpCola | null = null
     try {
       // La hora es la del momento en que marca, no la de cuando se suba
-      const valor = nowAsOdooFloat()
-      const marcadoEn = new Date().toISOString()
+      const ahora = new Date()
+      const valor = asOdooFloat(ahora)
+      const marcadoEn = ahora.toISOString()
+      const segundos = segundosDesdeAnterior(taskId, ahora.getTime())
+      const motivo = motivoDado ?? motivoDeTanda(taskId, ahora.getTime())
       const fotos = await Promise.all(files.map(f => compressImage(f).catch(() => f)))
 
       op = await encolarYSubir(conductorId => ({
@@ -840,9 +851,14 @@ export default function ConductorServiciosPage() {
         ubicacionId: '',
         fotos,
         fotoIds: [],
+        codigo: codigoServicio(task.name),
+        motivo,
+        lugarEsperado: lugarEsperado(task, hito.key),
+        segundosDesdeAnterior: segundos,
         hecho: {},
       } satisfies Omit<OpHito, 'id' | 'creadoEn' | 'orden' | 'intentos'>))
       if (!op) throw new Error('Sin sesión')
+      anotarMarca(taskId, motivo, ahora.getTime())
 
       setTasks(prev => prev.map(t => (t.id === taskId ? { ...t, [hito.field]: valor } : t)))
     } finally {
@@ -855,6 +871,68 @@ export default function ConductorServiciosPage() {
     getLocation()
       .then(ubicacion => ponerUbicacion(guardada, ubicacion))
       .finally(() => { sincronizar() })
+  }
+
+  // «Saltar»: no escribe hora en Odoo, pero queda registrado con su motivo
+  const performSkipStep = async (task: ServicioTask, stepIndex: number, hito: HitoDef, motivo: string) => {
+    const ahora = new Date()
+    setSaving(true)
+    try {
+      const op = await encolarYSubir(conductorId => ({
+        kind: 'hito',
+        salto: true,
+        taskId: task.id,
+        conductorId,
+        stepIndex,
+        hitoKey: hito.key,
+        hitoLabel: hito.label,
+        field: hito.field,
+        tipoServicio: detectTipoServicio(task),
+        valor: 0,
+        marcadoEn: ahora.toISOString(),
+        ubicacion: null,
+        ubicacionId: '',
+        fotos: [],
+        fotoIds: [],
+        codigo: codigoServicio(task.name),
+        motivo,
+        hecho: {},
+      } satisfies Omit<OpHito, 'id' | 'creadoEn' | 'orden' | 'intentos'>))
+      if (!op) throw new Error('Sin sesión')
+    } finally {
+      setSaving(false)
+    }
+    advanceStepOrAskModalidad(task, stepIndex, hito)
+  }
+
+  // ── Motivo: al saltar, o al marcar muy seguido ────────────────────────────
+  // Elegir el motivo vale como confirmación, así no se agrega un toque más.
+  const [motivoFor, setMotivoFor] = useState<{ taskId: number; stepIndex: number; action: 'mark' | 'photo' | 'skip' } | null>(null)
+
+  const handleMarcar = (task: ServicioTask, stepIndex: number, hito: HitoDef) => {
+    const conFoto = hito.foto !== 'no'
+    if (debePedirMotivo(task.id, hito.key)) setMotivoFor({ taskId: task.id, stepIndex, action: conFoto ? 'photo' : 'mark' })
+    else if (conFoto) handleOpenPhotoStep(task.id, stepIndex)
+    else setPendingConfirm({ taskId: task.id, stepIndex, action: 'mark' })
+  }
+
+  const handleElegirMotivo = async (motivo: string) => {
+    if (!motivoFor || saving) return
+    const { taskId, stepIndex, action } = motivoFor
+    const task = tasks.find(t => t.id === taskId)
+    const hito = task ? getSteps(task)[stepIndex] : undefined
+    setMotivoFor(null)
+    if (!task || !hito) return
+    if (action === 'photo') {
+      handleOpenPhotoStep(taskId, stepIndex, motivo)
+      return
+    }
+    try {
+      if (action === 'skip') await performSkipStep(task, stepIndex, hito, motivo)
+      else await performMarkStep(task, stepIndex, hito, [], motivo)
+    } catch {
+      alert('No se pudo guardar la marca. Inténtalo de nuevo.')
+    }
   }
 
   // ── Modalidad de devolución (SOLO importación) ────────────────────────────
@@ -954,21 +1032,19 @@ export default function ConductorServiciosPage() {
       } catch {
         alert('No se pudo guardar la marca. Inténtalo de nuevo.')
       }
-    } else if (action === 'skip') {
-      advanceStepOrAskModalidad(task, stepIndex, hito)
     }
   }
 
   // ── Photo capture for critical hitos ─────────────────────────────────────
-  const [photoStepFor, setPhotoStepFor] = useState<{ taskId: number; stepIndex: number } | null>(null)
+  const [photoStepFor, setPhotoStepFor] = useState<{ taskId: number; stepIndex: number; motivo?: string } | null>(null)
   const [photoFiles, setPhotoFiles] = useState<File[]>([])
   const [photoPreviews, setPhotoPreviews] = useState<string[]>([])
   const [photoSubmitting, setPhotoSubmitting] = useState(false)
 
-  const handleOpenPhotoStep = (taskId: number, stepIndex: number) => {
+  const handleOpenPhotoStep = (taskId: number, stepIndex: number, motivo?: string) => {
     setPhotoFiles([])
     setPhotoPreviews([])
-    setPhotoStepFor({ taskId, stepIndex })
+    setPhotoStepFor({ taskId, stepIndex, motivo })
   }
   const handleCancelPhotoStep = () => {
     setPhotoStepFor(null)
@@ -991,7 +1067,7 @@ export default function ConductorServiciosPage() {
   }
   const handleConfirmPhotoStep = async (skipPhoto: boolean) => {
     if (!photoStepFor || photoSubmitting) return
-    const { taskId, stepIndex } = photoStepFor
+    const { taskId, stepIndex, motivo } = photoStepFor
     const task = tasks.find(t => t.id === taskId)
     const hito = task ? getSteps(task)[stepIndex] : undefined
     if (!task || !hito) return
@@ -999,7 +1075,7 @@ export default function ConductorServiciosPage() {
 
     setPhotoSubmitting(true)
     try {
-      await performMarkStep(task, stepIndex, hito, skipPhoto ? [] : photoFiles)
+      await performMarkStep(task, stepIndex, hito, skipPhoto ? [] : photoFiles, motivo)
     } catch {
       alert('No se pudo guardar la marca. Inténtalo de nuevo.')
     } finally {
@@ -1368,6 +1444,7 @@ export default function ConductorServiciosPage() {
     const isConfirming = pendingConfirm?.taskId === task.id
     const isPhotoStep = photoStepFor?.taskId === task.id
     const isModalidadStep = modalidadStepFor?.taskId === task.id
+    const motivoAction = motivoFor?.taskId === task.id ? motivoFor.action : null
     const stage = Array.isArray(task.stage_id) ? task.stage_id[1] : 'Sin etapa'
     const client = Array.isArray(task.partner_id) ? task.partner_id[1] : '—'
     const stageStyle = getStageStyle(stage)
@@ -1382,7 +1459,7 @@ export default function ConductorServiciosPage() {
         {/* Top bar */}
         <div className="flex items-center gap-3 px-4 pt-4 pb-3">
           <button
-            onClick={() => { setActiveServiceId(null); setPendingConfirm(null) }}
+            onClick={() => { setActiveServiceId(null); setPendingConfirm(null); setMotivoFor(null) }}
             className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-gray-200 hover:bg-gray-50 transition-colors"
           >
             <ArrowLeft className="h-4 w-4 text-gray-500" />
@@ -1398,11 +1475,14 @@ export default function ConductorServiciosPage() {
 
         {/* Scrollable detail */}
         <div className="flex-1 overflow-y-auto px-4 space-y-3 pb-4">
-          {sinSenalPorTarea.has(task.id) && (
+          <RechazosAviso rechazos={misRechazos} />
+          {sinSubirPorTarea.has(task.id) && (
             <div className="flex items-start gap-2 rounded-xl border border-red-100 bg-red-50 px-3 py-2">
               <WifiOff className="h-3.5 w-3.5 text-red-500 shrink-0 mt-0.5" />
               <p className="text-[11px] text-red-600 leading-snug">
-                Sin señal: tus marcas (hora, ubicación y fotos) quedaron guardadas en el celular y se subirán solas al tener internet.
+                {[...sinSubirPorTarea.get(task.id)!.values()].includes(TEXTO_SIN_SENAL)
+                  ? 'Sin señal: tus marcas (hora, ubicación y fotos) quedaron guardadas en el celular y se subirán solas al tener internet.'
+                  : 'El sistema no está respondiendo: tus marcas (hora, ubicación y fotos) quedaron guardadas en el celular y se seguirá intentando subirlas.'}
               </p>
             </div>
           )}
@@ -1481,8 +1561,8 @@ export default function ConductorServiciosPage() {
                     </div>
                     <span className="text-xs font-bold text-[#1a2332] tabular-nums">{t.value}</span>
                   </div>
-                  {sinSenalPorTarea.get(task.id)?.has(t.field) && (
-                    <p className="text-[10px] text-red-500 text-right mt-0.5">{TEXTO_SIN_SENAL}</p>
+                  {sinSubirPorTarea.get(task.id)?.has(t.field) && (
+                    <p className="text-[10px] text-red-500 text-right mt-0.5">{sinSubirPorTarea.get(task.id)?.get(t.field)}</p>
                   )}
                 </div>
               ))}
@@ -1504,6 +1584,15 @@ export default function ConductorServiciosPage() {
                 saving={modalidadSaving}
                 onElegir={handleElegirModalidad}
               />
+            ) : motivoAction ? (
+              <MotivoPanel
+                key={motivoAction}
+                titulo={motivoAction === 'skip' ? `¿Por qué saltas "${currentHito.label}"?` : `Acabas de marcar otro paso. ¿Por qué marcas "${currentHito.label}" tan seguido?`}
+                opciones={motivoAction === 'skip' ? MOTIVOS_SALTO : MOTIVOS_SEGUIDA}
+                saving={saving}
+                onElegir={handleElegirMotivo}
+                onCancel={() => setMotivoFor(null)}
+              />
             ) : isPhotoStep ? (
               <PhotoStepPanel
                 hito={currentHito}
@@ -1517,11 +1606,7 @@ export default function ConductorServiciosPage() {
               />
             ) : isConfirming ? (
               <ConfirmRow
-                label={
-                  pendingConfirm?.action === 'skip'
-                    ? `¿Saltar "${currentHito.label}"?`
-                    : `¿Confirmar: ${currentHito.label}?`
-                }
+                label={`¿Confirmar: ${currentHito.label}?`}
                 onConfirm={handleConfirm}
                 onCancel={() => setPendingConfirm(null)}
                 saving={saving}
@@ -1529,20 +1614,14 @@ export default function ConductorServiciosPage() {
             ) : (
               <div className="flex gap-2">
                 <button
-                  onClick={() => {
-                    if (currentHito.foto === 'no') {
-                      setPendingConfirm({ taskId: task.id, stepIndex: currentStep, action: 'mark' })
-                    } else {
-                      handleOpenPhotoStep(task.id, currentStep)
-                    }
-                  }}
+                  onClick={() => handleMarcar(task, currentStep, currentHito)}
                   className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl bg-[#f5a623] text-white text-sm font-bold active:scale-95 transition-transform"
                 >
                   {currentHito.foto === 'no' ? <CheckCircle2 className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
                   {currentHito.label}
                 </button>
                 <button
-                  onClick={() => setPendingConfirm({ taskId: task.id, stepIndex: currentStep, action: 'skip' })}
+                  onClick={() => setMotivoFor({ taskId: task.id, stepIndex: currentStep, action: 'skip' })}
                   className="flex items-center justify-center gap-1.5 px-4 py-3 rounded-xl border border-gray-200 text-gray-500 text-sm font-medium active:scale-95 transition-transform"
                 >
                   <SkipForward className="h-4 w-4" />
@@ -1709,6 +1788,8 @@ export default function ConductorServiciosPage() {
           </div>
         </div>
       )}
+
+      <RechazosAviso rechazos={misRechazos} />
 
       {/* Servicio en curso de otro mes: hay que terminarlo antes de iniciar otro */}
       {inProgressTaskId === null && enCursoFuera.length > 0 && (() => {
@@ -1930,8 +2011,8 @@ export default function ConductorServiciosPage() {
                             <span className="text-xs text-gray-400">{t.label}</span>
                             <span className="text-xs font-bold text-[#1a2332] tabular-nums">{t.value}</span>
                           </div>
-                          {sinSenalPorTarea.get(task.id)?.has(t.field) && (
-                            <p className="text-[10px] text-red-500 text-right mt-0.5">{TEXTO_SIN_SENAL}</p>
+                          {sinSubirPorTarea.get(task.id)?.has(t.field) && (
+                            <p className="text-[10px] text-red-500 text-right mt-0.5">{sinSubirPorTarea.get(task.id)?.get(t.field)}</p>
                           )}
                         </div>
                       ))}
@@ -1995,6 +2076,100 @@ function ModalidadDevolucionPanel({ saving, onElegir }: {
           <Loader2 className="h-3 w-3 animate-spin" /> Guardando...
         </p>
       )}
+    </div>
+  )
+}
+
+/** Marcas que el servidor no aceptó: se quedan a la vista hasta que las lea. */
+function RechazosAviso({ rechazos }: { rechazos: AvisoRechazo[] }) {
+  if (rechazos.length === 0) return null
+  const todasAnotadas = rechazos.every(r => r.registrada)
+  return (
+    <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 space-y-2">
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="h-4 w-4 text-red-500 shrink-0 mt-0.5" />
+        <div className="space-y-1">
+          <p className="text-xs font-bold text-red-700">El sistema no aceptó estas marcas</p>
+          {rechazos.map(r => (
+            <p key={r.id} className="text-[11px] text-red-600 leading-snug">
+              {r.codigo}: {r.que}{r.valor !== null && <span className="font-bold"> {formatTime(r.valor)}</span>}
+            </p>
+          ))}
+          <p className="text-[11px] text-red-600 leading-snug">
+            {todasAnotadas
+              ? 'Puede que hayan cambiado el servicio a otro conductor. La oficina ya las puede ver; avísale a tu coordinador.'
+              : 'Puede que hayan cambiado el servicio a otro conductor. Pásale estas horas a tu coordinador antes de cerrar el aviso.'}
+          </p>
+        </div>
+      </div>
+      <button
+        onClick={() => descartarRechazos(rechazos.map(r => r.id))}
+        className="w-full py-2 rounded-lg border border-red-200 bg-white text-red-600 text-xs font-bold active:scale-95 transition-transform"
+      >
+        Entendido
+      </button>
+    </div>
+  )
+}
+
+function MotivoPanel({ titulo, opciones, saving, onElegir, onCancel }: {
+  titulo: string
+  opciones: string[]
+  saving: boolean
+  onElegir: (motivo: string) => void
+  onCancel: () => void
+}) {
+  const [otro, setOtro] = useState<string | null>(null)
+  return (
+    <div className="space-y-2">
+      <p className="text-xs font-bold text-[#1a2332]">{titulo}</p>
+      {otro === null ? (
+        <>
+          {opciones.map(o => (
+            <button
+              key={o}
+              onClick={() => onElegir(o)}
+              disabled={saving}
+              className="w-full py-2.5 px-3 rounded-xl border border-gray-200 text-left text-sm font-medium text-[#1a2332] disabled:opacity-50 active:scale-95 transition-transform"
+            >
+              {o}
+            </button>
+          ))}
+          <button
+            onClick={() => setOtro('')}
+            disabled={saving}
+            className="w-full py-2.5 px-3 rounded-xl border border-gray-200 text-left text-sm font-medium text-gray-500 disabled:opacity-50 active:scale-95 transition-transform"
+          >
+            Otro motivo
+          </button>
+        </>
+      ) : (
+        <>
+          <input
+            autoFocus
+            value={otro}
+            maxLength={200}
+            onChange={e => setOtro(e.target.value)}
+            placeholder="Escribe el motivo"
+            aria-label="Motivo"
+            className="w-full py-2.5 px-3 rounded-xl border border-gray-200 text-base text-[#1a2332] outline-none focus:border-[#f5a623]"
+          />
+          <button
+            onClick={() => onElegir(otro.trim())}
+            disabled={saving || !otro.trim()}
+            className="w-full py-2.5 rounded-xl bg-[#f5a623] text-white text-sm font-bold disabled:opacity-50 active:scale-95 transition-transform"
+          >
+            {saving ? 'Guardando...' : 'Continuar'}
+          </button>
+        </>
+      )}
+      <button
+        onClick={onCancel}
+        disabled={saving}
+        className="w-full py-1.5 text-center text-xs text-gray-400 disabled:opacity-50"
+      >
+        Cancelar
+      </button>
     </div>
   )
 }

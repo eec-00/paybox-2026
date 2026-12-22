@@ -17,6 +17,10 @@ import { getHitosForTask, tipoServicioLabelFor } from '@/lib/servicios/hitos'
 import { registrosPorStep, tiemposHitos } from '@/lib/servicios/fechasHitos'
 import { vecinosDe, urlListaTrailers, type ServicioNav } from '@/lib/servicios/navegacion'
 import { usePuedeEditarServicios } from '@/lib/servicios/usePuedeEditar'
+import { AVISOS, avisoLejos, avisosDeMarca, demoraSubida, esHitoDeAlmacen, lugarEsperado, textoRechazo, type Aviso, type Marca } from '@/lib/servicios/marcas'
+import { cargarMarcasDeServicio, cargarZonas, type Zonas } from '@/lib/servicios/marcasDatos'
+import { CIERRE_TEXTO, finalizadoPorEtapa, type CerradoPor, type Cierre } from '@/lib/servicios/progreso'
+import { UbicarLugarDialog, type PuntoAGuardar } from '@/components/UbicarLugarDialog'
 
 // Flecha a otro servicio de la lista filtrada; deshabilitada en los extremos.
 function NavButton({ servicio, label, icon: Icon }: { servicio: ServicioNav | null; label: string; icon: React.ElementType }) {
@@ -169,6 +173,10 @@ export default function ServicioDetailPage() {
   const [locations, setLocations] = useState<Record<number, LocationPoint>>({})
   const [registros, setRegistros] = useState<Record<number, string>>({})
   const [hitoFotos, setHitoFotos] = useState<HitoFoto[]>([])
+  const [marcas, setMarcas] = useState<Marca[]>([])
+  const [zonas, setZonas] = useState<Zonas>({ lugares: [], cocheras: [] })
+  const [cierre, setCierre] = useState<{ por: Cierre; at: string | null } | null>(null)
+  const [puntoAGuardar, setPuntoAGuardar] = useState<PuntoAGuardar | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
@@ -188,13 +196,23 @@ export default function ServicioDetailPage() {
       setStages(data.stages ?? [])
 
       const supabase = createClient()
-      const [{ data: locs }, { data: fotos }] = await Promise.all([
+      const [{ data: locs }, { data: fotos }, marcasServicio, zonasActuales, { data: cierres }] = await Promise.all([
         supabase.from('service_locations').select('step_index, lat, lng, created_at').eq('task_id', id),
         supabase.from('conductor_servicio_hito_fotos')
           .select('hito_key, hito_label, foto_url, created_at')
           .eq('servicio_id', id)
           .order('created_at', { ascending: true }),
+        cargarMarcasDeServicio(Number(id)),
+        cargarZonas(),
+        supabase.from('conductor_servicios_completados').select('cerrado_por, completado_at').eq('servicio_id', id)
+          .order('completado_at', { ascending: true }),
       ])
+      setMarcas(marcasServicio)
+      setZonas(zonasActuales)
+      const filas = (cierres ?? []) as { cerrado_por: CerradoPor | null; completado_at: string | null }[]
+      const fila = filas.find(c => c.cerrado_por === 'conductor') ?? filas.find(c => c.cerrado_por)
+      if (fila?.cerrado_por) setCierre({ por: fila.cerrado_por, at: fila.completado_at })
+      else setCierre(cierres?.length === 0 && data.task && finalizadoPorEtapa(data.task) ? { por: 'etapa', at: null } : null)
       if (locs) {
         // Ordenadas por fecha: si un hito se marcó más de una vez, queda la última
         const ordenadas = [...locs].sort((x, y) => x.created_at.localeCompare(y.created_at))
@@ -282,8 +300,15 @@ export default function ServicioDetailPage() {
   const stageName = task?.stage_id ? task.stage_id[1] : ''
   const conductorName = conductor?.name || m2oName(task?.x_studio_conductor)
 
+  const rechazadas = marcas.filter(m => m.estado === 'rechazada')
+
   return (
     <div className="space-y-4">
+      <UbicarLugarDialog
+        punto={puntoAGuardar}
+        onClose={() => setPuntoAGuardar(null)}
+        onGuardado={lugar => setZonas(z => ({ ...z, lugares: [...z.lugares.filter(l => l.nombre !== lugar.nombre), lugar] }))}
+      />
       {/* Breadcrumb */}
       <div className="flex items-center gap-1.5 text-sm flex-wrap">
         <Link href={volverHref} className="text-primary hover:underline font-medium">
@@ -500,6 +525,23 @@ export default function ServicioDetailPage() {
             <h3 className="text-sm font-bold mb-3 text-muted-foreground uppercase tracking-wide">
               Tiempos Operativos · {tipoServicioLabelFor(task)}
             </h3>
+            {cierre && (
+              <p className="mb-3 text-xs text-muted-foreground">
+                {CIERRE_TEXTO[cierre.por].largo}{cierre.at && ` el ${formatOdooDateTime(cierre.at)}`}
+              </p>
+            )}
+            {rechazadas.length > 0 && (
+              <div className="mb-3 rounded-lg border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive space-y-1">
+                <p className="font-semibold">Marcas que no se guardaron en Odoo</p>
+                {rechazadas.map(m => (
+                  <p key={m.id}>
+                    {m.hito_label ?? (m.accion === 'cierre' ? 'Cierre del servicio' : 'Quién hace la devolución')}
+                    {m.valor !== null && <span className="font-mono font-bold"> {formatOdooTime(m.valor)}</span>}
+                    {' '}· marcado el {formatOdooDateTime(m.capturado_at)} · {textoRechazo(m.error)}
+                  </p>
+                ))}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {(() => {
                 const hitos = getHitosForTask(task)
@@ -513,6 +555,16 @@ export default function ServicioDetailPage() {
                 const time = formatOdooTime(task[hito.field] as number | false)
                 const loc = locations[step]
                 const f = fechas[step]
+                // La última marca válida de este hito: es la que quedó en Odoo
+                const marca = marcas.filter(m => m.hito_key === hito.key && m.estado === 'ok').at(-1)
+                const esperado = lugarEsperado(task, hito.key)
+                const avisos: Aviso[] = marca
+                  ? avisosDeMarca(marca, esperado ?? marca.lugar_esperado, zonas.lugares, zonas.cocheras)
+                  : []
+                // Marcas de antes de este control: solo tienen el punto del mapa
+                const lejos = !marca && loc ? avisoLejos(loc, hito.key, esperado, zonas.lugares, zonas.cocheras) : null
+                if (lejos) avisos.push({ tipo: 'lejos', texto: lejos })
+                const demora = marca && marca.accion === 'marca' ? demoraSubida(marca) : null
                 return (
                   <div key={hito.key} className="border rounded-lg overflow-hidden">
                     <div className="flex items-center justify-between gap-2 px-3 py-2 bg-muted/40">
@@ -549,6 +601,29 @@ export default function ServicioDetailPage() {
                         <MapPin className="h-3.5 w-3.5" />
                         Sin ubicación registrada
                       </div>
+                    )}
+                    {(avisos.length > 0 || demora) && (
+                      <div className="space-y-1 border-t px-3 py-2 text-xs text-muted-foreground">
+                        {avisos.map(a => (
+                          <p key={a.tipo} className="flex items-start gap-1.5">
+                            <span className={`shrink-0 rounded px-1.5 py-0.5 text-2xs font-semibold ${AVISOS[a.tipo].clase}`}>{AVISOS[a.tipo].label}</span>
+                            <span>{a.texto}</span>
+                          </p>
+                        ))}
+                        {demora && marca && <p>Llegó al sistema el {formatOdooDateTime(marca.recibido_at)} ({demora})</p>}
+                      </div>
+                    )}
+                    {puedeEditar && loc && esperado && esHitoDeAlmacen(hito.key) && (
+                      <button
+                        type="button"
+                        onClick={() => setPuntoAGuardar({
+                          nombre: esperado, lat: loc.lat, lng: loc.lng,
+                          actual: zonas.lugares.find(l => l.nombre === esperado) ?? null,
+                        })}
+                        className="w-full border-t px-3 py-1.5 text-left text-2xs font-medium text-primary hover:bg-muted/50"
+                      >
+                        {zonas.lugares.some(l => l.nombre === esperado) ? 'Cambiar' : 'Guardar'} ubicación de {esperado}
+                      </button>
                     )}
                   </div>
                 )
