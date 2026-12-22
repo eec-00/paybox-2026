@@ -1,46 +1,62 @@
 -- ============================================================================
 -- Control de guías físicas (Servicios > Trailers)
 --
--- Las guías que vuelven a la oficina con el sello del cliente. Solo AGREGA
--- 2 tablas: se puede correr con la versión anterior de la app funcionando, y
--- más de una vez. Mientras falte, la app oculta la columna y el filtro.
+-- Las guías que vuelven a la oficina con el sello del cliente. Un servicio
+-- puede tener una o más, y cada una lleva su propio estado.
+-- Solo AGREGA 2 tablas: se puede correr con la versión anterior de la app
+-- funcionando, y más de una vez. Mientras falte, la app oculta la columna y el
+-- filtro.
 --
--- 1. servicio_guias: estado actual, una fila por servicio. Un servicio sin
---    fila está «Pendiente».
+-- 1. servicio_guias: una fila por servicio, con la lista de sus guías.
 -- 2. servicio_guias_historial: copia de cada cambio, con quién y cuándo.
 -- ============================================================================
 
+-- Si se llegó a correr el primer borrador (un solo estado por servicio), se
+-- reemplaza. Solo si está vacío: con datos, se detiene y no toca nada.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'servicio_guias' AND column_name = 'estado'
+  ) THEN
+    IF EXISTS (SELECT 1 FROM public.servicio_guias) THEN
+      RAISE EXCEPTION 'servicio_guias ya tiene datos del primer borrador: no se cambió nada';
+    END IF;
+    DROP TABLE public.servicio_guias;
+    DROP TABLE IF EXISTS public.servicio_guias_historial;
+  END IF;
+END;
+$$;
+
 CREATE TABLE IF NOT EXISTS public.servicio_guias (
   -- Id de la tarea en Odoo
-  servicio_id   INTEGER PRIMARY KEY,
-  estado        TEXT NOT NULL DEFAULT 'pendiente'
-                CHECK (estado IN ('pendiente', 'en_oficina', 'separada', 'sin_guia')),
-  guia_manual   BOOLEAN NOT NULL DEFAULT false,
-  -- Listas: un servicio puede llevar más de una guía
-  remitente     TEXT[] NOT NULL DEFAULT '{}',
-  transportista TEXT[] NOT NULL DEFAULT '{}',
-  nota          TEXT CHECK (char_length(nota) <= 300),
-  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_by    UUID REFERENCES auth.users(id) ON DELETE SET NULL
+  servicio_id INTEGER PRIMARY KEY,
+  -- [{ "tipo": "remitente"|"transportista", "numero": "EG03-8686"|null,
+  --    "estado": "pendiente"|"en_oficina"|"separada", "manual": false }]
+  guias       JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(guias) = 'array'),
+  -- El servicio no lleva guía (ej. planta que pernocta y se repite al día siguiente)
+  sin_guia    BOOLEAN NOT NULL DEFAULT false,
+  nota        TEXT CHECK (char_length(nota) <= 300),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_by  UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  CONSTRAINT servicio_guias_sin_guia_vacia CHECK (NOT sin_guia OR guias = '[]'::jsonb)
 );
 
 COMMENT ON TABLE public.servicio_guias IS
-  'Guías físicas de cada servicio: si ya volvieron a oficina y si se separaron para facturar.';
+  'Guías físicas de cada servicio: cuáles ya volvieron a oficina y cuáles se separaron para facturar.';
 
 CREATE TABLE IF NOT EXISTS public.servicio_guias_historial (
-  id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  servicio_id   INTEGER NOT NULL,
-  estado        TEXT NOT NULL,
-  guia_manual   BOOLEAN NOT NULL,
-  remitente     TEXT[] NOT NULL,
-  transportista TEXT[] NOT NULL,
-  nota          TEXT,
-  cambiado_at   TIMESTAMPTZ NOT NULL,
-  cambiado_por  UUID
+  id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  servicio_id  INTEGER NOT NULL,
+  guias        JSONB NOT NULL,
+  sin_guia     BOOLEAN NOT NULL,
+  nota         TEXT,
+  cambiado_at  TIMESTAMPTZ NOT NULL,
+  cambiado_por UUID
 );
 
 CREATE INDEX IF NOT EXISTS servicio_guias_historial_servicio_idx
-  ON public.servicio_guias_historial (servicio_id, cambiado_at DESC);
+  ON public.servicio_guias_historial (servicio_id, id DESC);
 
 CREATE OR REPLACE FUNCTION public.servicio_guias_registrar()
 RETURNS trigger
@@ -49,9 +65,9 @@ SET search_path = public
 AS $$
 BEGIN
   INSERT INTO public.servicio_guias_historial
-    (servicio_id, estado, guia_manual, remitente, transportista, nota, cambiado_at, cambiado_por)
+    (servicio_id, guias, sin_guia, nota, cambiado_at, cambiado_por)
   VALUES
-    (NEW.servicio_id, NEW.estado, NEW.guia_manual, NEW.remitente, NEW.transportista, NEW.nota, NEW.updated_at, NEW.updated_by);
+    (NEW.servicio_id, NEW.guias, NEW.sin_guia, NEW.nota, NEW.updated_at, NEW.updated_by);
   RETURN NULL;
 END;
 $$;

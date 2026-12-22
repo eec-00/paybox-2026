@@ -31,7 +31,8 @@ export function useGuiasServicios() {
 
 export interface CambioGuia {
   id: number
-  estado: GuiaServicio['estado']
+  guias: GuiaServicio['guias']
+  sin_guia: boolean
   cambiado_at: string
   cambiado_por: string | null
 }
@@ -39,7 +40,7 @@ export interface CambioGuia {
 export async function cargarHistorialGuia(servicioId: number): Promise<{ cambios: CambioGuia[]; nombres: Map<string, string> }> {
   const supabase = createClient()
   const { data, error } = await supabase.from('servicio_guias_historial')
-    .select('id, estado, cambiado_at, cambiado_por')
+    .select('id, guias, sin_guia, cambiado_at, cambiado_por')
     .eq('servicio_id', servicioId)
     .order('id', { ascending: false })
     .limit(10)

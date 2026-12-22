@@ -39,7 +39,7 @@ import {
   QUIMTIA_COLUMNS, EYM_COLUMNS, CROSLAND_COLUMNS, type ExportClientFormat,
 } from '@/lib/servicios/exportFormats'
 import {
-  ARCHIVO_REMITENTE, ARCHIVO_TRANSPORTISTA, ESTADOS_GUIA, ESTADOS_GUIA_KEYS, estadoGuiaDe, numeroDeArchivo, type GuiaServicio,
+  ARCHIVO_REMITENTE, ARCHIVO_TRANSPORTISTA, ESTADOS_GUIA, ESTADOS_SERVICIO_KEYS, guiasDeTarea, numeroDeArchivo, textoConteo, type GuiaServicio,
 } from '@/lib/servicios/guias'
 import { useGuiasServicios } from '@/lib/servicios/useGuias'
 import { useServiciosLista, useProgresoServicios } from '@/lib/servicios/useServicios'
@@ -323,16 +323,21 @@ const COLUMNS: ColumnDef[] = [
     ),
   },
   {
-    key: 'guia', label: 'Guía física', headClass: 'min-w-[150px]',
-    sortValue: (t, ctx) => { const e = estadoGuiaDe(t, ctx.guiasMap); return e ? ESTADOS_GUIA_KEYS.indexOf(e) : 99 },
+    key: 'guia', label: 'Guías físicas', headClass: 'min-w-[150px]',
+    sortValue: (t, ctx) => { const [primero] = guiasDeTarea(t, ctx.guiasMap); return primero ? ESTADOS_SERVICIO_KEYS.indexOf(primero.estado) : 99 },
     render: (t, ctx) => {
-      const estado = estadoGuiaDe(t, ctx.guiasMap)
+      const conteo = guiasDeTarea(t, ctx.guiasMap)
+      const varias = conteo.reduce((n, c) => n + c.cantidad, 0) > 1
       return (
-        <button type="button" onClick={() => ctx.abrirGuia(t)} title="Ver o cambiar la guía física"
-          aria-label={`Guía física de ${servicioCodigo(t)}: ${estado ? ESTADOS_GUIA[estado].label : 'sin registrar'}`}
-          className={`inline-flex items-center px-2 py-0.5 rounded-full border text-xs font-medium hover:opacity-80 ${estado ? ESTADOS_GUIA[estado].clase : 'border-transparent text-muted-foreground'}`}>
-          {estado ? ESTADOS_GUIA[estado].label : '—'}
-          {ctx.guiasMap.get(t.id)?.guia_manual && ' · Manual'}
+        <button type="button" onClick={() => ctx.abrirGuia(t)} title="Ver o cambiar las guías físicas"
+          aria-label={`Guías físicas de ${servicioCodigo(t)}: ${textoConteo(conteo) || 'sin registrar'}`}
+          className="inline-flex flex-col items-start gap-0.5 hover:opacity-80">
+          {conteo.length === 0 && <span className="px-2 text-muted-foreground">—</span>}
+          {conteo.map(({ estado, cantidad }) => (
+            <span key={estado} className={`px-2 py-0.5 rounded-full border text-xs font-medium ${ESTADOS_GUIA[estado].clase}`}>
+              {varias && `${cantidad} `}{ESTADOS_GUIA[estado].label}
+            </span>
+          ))}
         </button>
       )
     },
@@ -340,14 +345,16 @@ const COLUMNS: ColumnDef[] = [
   {
     key: 'guiaNumeros', label: 'N° Guías', headClass: 'min-w-[140px]', cellClass: 'font-mono',
     sortValue: (t, ctx) => numerosGuia(t, ctx.guiasMap).join(' '),
-    render: (t, ctx) => numerosGuia(t, ctx.guiasMap).join(', ') || '—',
+    render: (t, ctx) => {
+      const numeros = numerosGuia(t, ctx.guiasMap)
+      return numeros.length ? numeros.map((n, i) => <div key={i}>{n}</div>) : '—'
+    },
   },
 ]
 const COLUMNAS_GUIA_FISICA = new Set(['guia', 'guiaNumeros'])
 
 function numerosGuia(t: OdooTask, guias: Map<number, GuiaServicio>): string[] {
-  const g = guias.get(t.id)
-  return g ? [...g.remitente, ...g.transportista] : []
+  return (guias.get(t.id)?.guias ?? []).flatMap((g) => g.numero ?? [])
 }
 
 export function ServiciosSection() {
@@ -653,7 +660,7 @@ export function ServiciosSection() {
       if (clienteFilter !== 'all' && m2oName(t.partner_id) !== clienteFilter) return false
       if (almacenDestinoFilter !== 'all' && m2oName(t.x_studio_almacen_de_destino) !== almacenDestinoFilter) return false
       if (almacenRetiroFilter !== 'all' && m2oName(t.x_studio_almacen_de_retiro) !== almacenRetiroFilter) return false
-      if (hayGuias && guiaFilter !== 'all' && estadoGuiaDe(t, guiasMap) !== guiaFilter) return false
+      if (hayGuias && guiaFilter !== 'all' && !guiasDeTarea(t, guiasMap).some((c) => c.estado === guiaFilter)) return false
       if (fechaFilter && t.x_studio_fecha_de_la_programacin !== fechaFilter) return false
       if (!q) return true
       return (textoBuscable.get(t.id) ?? '').includes(q)
@@ -829,7 +836,7 @@ export function ServiciosSection() {
       <GuiaServicioDialog
         key={guiaTask.id}
         servicio={{ id: guiaTask.id, codigo: servicioCodigo(guiaTask), cliente: m2oName(guiaTask.partner_id) }}
-        guia={guiasMap.get(guiaTask.id)}
+        registro={guiasMap.get(guiaTask.id)}
         sugeridos={{ remitente: numeroDeArchivo(guiaTask[ARCHIVO_REMITENTE]), transportista: numeroDeArchivo(guiaTask[ARCHIVO_TRANSPORTISTA]) }}
         puedeEditar={puedeEditar}
         onClose={() => { setGuiaTask(null); refrescarGuias() }}
@@ -1119,12 +1126,12 @@ export function ServiciosSection() {
 
         {hayGuias && (
           <Select value={guiaFilter} onValueChange={handleGuia}>
-            <SelectTrigger className="h-9 text-xs w-full sm:w-[190px]" aria-label="Estado de la guía física">
-              <SelectValue placeholder="Guía física" />
+            <SelectTrigger className="h-9 text-xs w-full sm:w-[190px]" aria-label="Estado de las guías físicas">
+              <SelectValue placeholder="Guías físicas" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">Guía física: Todas</SelectItem>
-              {ESTADOS_GUIA_KEYS.map((k) => (
+              <SelectItem value="all">Guías físicas: Todas</SelectItem>
+              {ESTADOS_SERVICIO_KEYS.map((k) => (
                 <SelectItem key={k} value={k}>{ESTADOS_GUIA[k].label}</SelectItem>
               ))}
             </SelectContent>

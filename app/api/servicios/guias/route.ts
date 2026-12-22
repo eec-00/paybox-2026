@@ -2,11 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { puedeEditarServicios, puedeVerServicios, SIN_PERMISO_EDITAR } from '@/lib/servicios/permisos'
-import { esEstadoGuia, leerNumeros, MAX_GUIAS, numeroInvalido } from '@/lib/servicios/guias'
+import { validarGuias } from '@/lib/servicios/guias'
 
 const error400 = (error: string) => NextResponse.json({ error }, { status: 400 })
 
-// Guarda el estado de la guía física de un servicio. El historial lo escribe
+// Guarda las guías físicas de un servicio, cada una con su estado. El historial lo escribe
 // la base (trigger) en cada cambio.
 export async function POST(request: NextRequest) {
   try {
@@ -27,18 +27,11 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json().catch(() => null) ?? {}
-    const { servicio_id, estado, guia_manual, version } = body
+    const { servicio_id, sin_guia, version } = body
     if (!Number.isInteger(servicio_id) || servicio_id <= 0) return error400('Servicio inválido')
-    if (!esEstadoGuia(estado)) return error400('Estado de guía inválido')
-    if (typeof guia_manual !== 'boolean') return error400('Falta indicar si la guía es manual')
-
-    const remitente = leerNumeros(String(body.remitente ?? ''))
-    const transportista = leerNumeros(String(body.transportista ?? ''))
-    if (remitente.length > MAX_GUIAS || transportista.length > MAX_GUIAS) {
-      return error400(`Máximo ${MAX_GUIAS} números de guía por servicio`)
-    }
-    const invalido = numeroInvalido([...remitente, ...transportista])
-    if (invalido) return error400(`"${invalido}" no parece un número de guía (ej. EG03-8686)`)
+    if (typeof sin_guia !== 'boolean') return error400('Falta indicar si el servicio lleva guía')
+    const guias = sin_guia ? [] : validarGuias(body.guias)
+    if (typeof guias === 'string') return error400(guias)
     const nota = String(body.nota ?? '').trim()
     if (nota.length > 300) return error400('La nota puede tener hasta 300 caracteres')
 
@@ -49,11 +42,11 @@ export async function POST(request: NextRequest) {
       .from('servicio_guias').select('updated_at').eq('servicio_id', servicio_id).maybeSingle()
     if (errorLeer) throw new Error(errorLeer.message)
     if ((actual?.updated_at ?? null) !== (version ?? null)) {
-      return NextResponse.json({ error: 'Otra persona acaba de cambiar esta guía. Cierra, revisa lo nuevo y vuelve a intentar.' }, { status: 409 })
+      return NextResponse.json({ error: 'Otra persona acaba de cambiar estas guías. Cierra, revisa lo nuevo y vuelve a intentar.' }, { status: 409 })
     }
 
     const { error } = await admin.from('servicio_guias').upsert({
-      servicio_id, estado, guia_manual, remitente, transportista,
+      servicio_id, guias, sin_guia,
       nota: nota || null,
       updated_at: new Date().toISOString(),
       updated_by: user.id,

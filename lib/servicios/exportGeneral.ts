@@ -10,7 +10,7 @@
 
 import { getHitosForTask, tipoServicioLabelFor } from './hitos'
 import { calcularProgreso, ultimoHitoMarcado } from './progreso'
-import { ESTADOS_GUIA, estadoGuiaDe } from './guias'
+import { guiasDeTarea, textoConteo, type Guia } from './guias'
 import { estadoNarrativo, type ExportTask, type ProgresoCtx } from './exportFormats'
 
 export interface GeneralExportTask extends ExportTask {
@@ -142,9 +142,9 @@ function horaHito(t: GeneralExportTask, keys: string[]): string {
   return hito ? formatHora(t[hito.field]) : ''
 }
 
-function estadoGuiaTexto(t: GeneralExportTask, ctx: ProgresoCtx): string {
-  const estado = ctx.guiasMap ? estadoGuiaDe(t, ctx.guiasMap) : null
-  return estado ? ESTADOS_GUIA[estado].label : ''
+/** Números de las guías que cumplen el filtro; las que no tienen número, "s/n". */
+function numerosDe(t: GeneralExportTask, ctx: ProgresoCtx, filtro: (g: Guia) => boolean): string {
+  return (ctx.guiasMap?.get(t.id)?.guias ?? []).filter(filtro).map((g) => g.numero ?? 's/n').join(', ')
 }
 
 // ── Columnas ────────────────────────────────────────────────────────────
@@ -180,10 +180,10 @@ export const GENERAL_COLUMNS: GeneralColumn[] = [
   { key: 'almacenRetiro', header: 'ALMACÉN RETIRO', width: 30, section: 'operativa', value: (t) => m2o(t.x_studio_almacen_de_retiro) },
   { key: 'almacenDestino', header: 'ALMACÉN DESTINO', width: 30, section: 'operativa', value: (t) => m2o(t.x_studio_almacen_de_destino) },
 
-  { key: 'guiaEstado', header: 'ESTADO DE GUÍA', width: 22, section: 'operativa', value: (t, ctx) => estadoGuiaTexto(t, ctx) },
-  { key: 'guiaRemitente', header: 'GUÍA REMITENTE', width: 20, section: 'operativa', value: (t, ctx) => ctx.guiasMap?.get(t.id)?.remitente.join(', ') ?? '' },
-  { key: 'guiaTransportista', header: 'GUÍA TRANSPORTISTA', width: 20, section: 'operativa', value: (t, ctx) => ctx.guiasMap?.get(t.id)?.transportista.join(', ') ?? '' },
-  { key: 'guiaManual', header: 'GUÍA MANUAL', width: 13, section: 'operativa', value: (t, ctx) => (ctx.guiasMap?.get(t.id)?.guia_manual ? 'Sí' : '') },
+  { key: 'guiaEstado', header: 'ESTADO DE GUÍA', width: 28, section: 'operativa', value: (t, ctx) => (ctx.guiasMap ? textoConteo(guiasDeTarea(t, ctx.guiasMap)) : '') },
+  { key: 'guiaRemitente', header: 'GUÍA REMITENTE', width: 20, section: 'operativa', value: (t, ctx) => numerosDe(t, ctx, (g) => g.tipo === 'remitente') },
+  { key: 'guiaTransportista', header: 'GUÍA TRANSPORTISTA', width: 20, section: 'operativa', value: (t, ctx) => numerosDe(t, ctx, (g) => g.tipo === 'transportista') },
+  { key: 'guiaManual', header: 'GUÍAS MANUALES', width: 20, section: 'operativa', value: (t, ctx) => numerosDe(t, ctx, (g) => g.manual) },
 
   { key: 'hInicioRuta', header: 'H. INICIO RUTA', width: 13, section: 'horas', value: (t) => horaHito(t, ['inicio_ruta']) },
   { key: 'hLlegadaRetiro', header: 'H. LLEGADA RETIRO', width: 15, section: 'horas', value: (t) => horaHito(t, ['llegada_cola_retiro', 'llegada_retiro', 'llegada_punto_carga', 'llegada_punto_a', 'en_cola_ingreso']) },

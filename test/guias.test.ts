@@ -2,35 +2,43 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { clienteFalso, crearDb, type DbFalsa } from '@/test/supabaseFalso'
-import { estadoGuiaDe, leerNumeros, numeroDeArchivo, numeroInvalido, type GuiaServicio } from '@/lib/servicios/guias'
+import {
+  guiasDeTarea, numeroDeArchivo, textoConteo, validarGuias, type Guia, type GuiaServicio,
+} from '@/lib/servicios/guias'
 import { POST } from '@/app/api/servicios/guias/route'
 
 let db: DbFalsa
 vi.mock('@/lib/supabase/server', () => ({ createClient: async () => clienteFalso(db) }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => clienteFalso(db) }))
 
-const guia = (over: Partial<GuiaServicio> = {}): GuiaServicio => ({
-  servicio_id: 1, estado: 'en_oficina', guia_manual: false, remitente: [], transportista: [], nota: null,
-  updated_at: 'v1', updated_by: null, ...over,
+const guia = (over: Partial<Guia> = {}): Guia => ({ tipo: 'remitente', numero: null, estado: 'pendiente', manual: false, ...over })
+const registro = (over: Partial<GuiaServicio> = {}): GuiaServicio => ({
+  servicio_id: 1, guias: [], sin_guia: false, nota: null, updated_at: 'v1', updated_by: null, ...over,
 })
+const texto = (t: Parameters<typeof guiasDeTarea>[0], r?: GuiaServicio) => textoConteo(guiasDeTarea(t, new Map(r ? [[1, r]] : [])))
 
-describe('estadoGuiaDe', () => {
-  const vacio = new Map<number, GuiaServicio>()
+describe('estado de las guías de un servicio', () => {
   it('sin registro: pendiente, salvo subtareas y cancelados', () => {
-    expect(estadoGuiaDe({ id: 1, stage_id: [1, 'En Ruta'] }, vacio)).toBe('pendiente')
-    expect(estadoGuiaDe({ id: 1, parent_id: [9, 'S1'] }, vacio)).toBeNull()
-    expect(estadoGuiaDe({ id: 1, stage_id: [1, 'Cancelado'] }, vacio)).toBeNull()
+    expect(texto({ id: 1, stage_id: [1, 'En Ruta'] })).toBe('Pendiente')
+    expect(texto({ id: 1, parent_id: [9, 'S1'] })).toBe('')
+    expect(texto({ id: 1, stage_id: [1, 'Cancelado'] })).toBe('')
   })
-  it('lo registrado manda, también en subtareas', () => {
-    expect(estadoGuiaDe({ id: 1, parent_id: [9, 'S1'] }, new Map([[1, guia()]]))).toBe('en_oficina')
+  it('cada guía cuenta con su estado', () => {
+    const r = registro({ guias: [guia({ estado: 'en_oficina' }), guia(), guia({ estado: 'en_oficina' })] })
+    expect(texto({ id: 1 }, r)).toBe('1 Pendiente, 2 En oficina')
+    expect(texto({ id: 1, parent_id: [9, 'S1'] }, registro({ guias: [guia({ estado: 'separada' })] }))).toBe('Separada para facturar')
+  })
+  it('sin guía y solo nota', () => {
+    expect(texto({ id: 1 }, registro({ sin_guia: true }))).toBe('Sin guía / Otro')
+    expect(texto({ id: 1 }, registro({ nota: 'x' }))).toBe('Pendiente')
   })
 })
 
 describe('números de guía', () => {
-  it('ordena lo escrito a mano', () => {
-    expect(leerNumeros('eg03-8686, EG03 - 8687;eg03-8686')).toEqual(['EG03-8686', 'EG03-8687'])
-    expect(leerNumeros('  ')).toEqual([])
-    expect(numeroInvalido(['EG03-8686', 'N°5'])).toBe('N°5')
+  it('limpia lo escrito a mano y no acepta repetidos', () => {
+    expect(validarGuias([guia({ numero: ' eg03 - 8686 ' }), guia({ numero: '' })])).toMatchObject([{ numero: 'EG03-8686' }, { numero: null }])
+    expect(validarGuias([guia({ numero: 'A-1' }), guia({ numero: 'a-1' })])).toBe('La guía A-1 está repetida')
+    expect(validarGuias([guia({ numero: 'A-1' }), guia({ numero: 'A-1', tipo: 'transportista' })])).toHaveLength(2)
   })
   it('lee el número del nombre del PDF', () => {
     expect(numeroDeArchivo('20523380347-31-EG03-8686.pdf')).toBe('EG03-8686')
@@ -42,19 +50,24 @@ describe('números de guía', () => {
 
 describe('POST /api/servicios/guias', () => {
   const enviar = (body: unknown) => POST(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }) as never)
-  const valido = { servicio_id: 1, estado: 'en_oficina', guia_manual: true, remitente: 'eg03-1', transportista: '', nota: '', version: null }
+  const valido = { servicio_id: 1, guias: [guia({ numero: 'eg03-1', estado: 'en_oficina', manual: true }), guia()], sin_guia: false, nota: '', version: null }
 
   beforeEach(() => { db = crearDb({ profile: { role: 'admin' } }) })
 
   it('guarda con quién lo hizo', async () => {
     expect((await enviar(valido)).status).toBe(200)
     expect(db.tablas.servicio_guias).toMatchObject([
-      { servicio_id: 1, estado: 'en_oficina', guia_manual: true, remitente: ['EG03-1'], transportista: [], nota: null, updated_by: 'u1' },
+      { servicio_id: 1, sin_guia: false, guias: [guia({ numero: 'EG03-1', estado: 'en_oficina', manual: true }), guia()], nota: null, updated_by: 'u1' },
     ])
   })
 
+  it('«sin guía» descarta la lista', async () => {
+    expect((await enviar({ ...valido, sin_guia: true })).status).toBe(200)
+    expect(db.tablas.servicio_guias).toMatchObject([{ sin_guia: true, guias: [] }])
+  })
+
   it('no pisa el cambio de otra persona', async () => {
-    db.tablas.servicio_guias = [{ ...guia({ updated_at: 'v2' }) }]
+    db.tablas.servicio_guias = [{ ...registro({ updated_at: 'v2' }) }]
     expect((await enviar({ ...valido, version: 'v1' })).status).toBe(409)
     expect((await enviar({ ...valido, version: 'v2' })).status).toBe(200)
   })
@@ -70,7 +83,10 @@ describe('POST /api/servicios/guias', () => {
   })
 
   it('rechaza datos inválidos', async () => {
-    for (const mal of [{ servicio_id: 0 }, { estado: 'toString' }, { guia_manual: 'si' }, { remitente: 'N°5' }]) {
+    for (const mal of [
+      { servicio_id: 0 }, { sin_guia: 'si' }, { guias: null }, { guias: [null] }, { guias: [{ ...guia(), estado: 'sin_guia' }] },
+      { guias: [{ ...guia(), tipo: 'otro' }] }, { guias: [{ ...guia(), manual: 1 }] }, { guias: [guia({ numero: 'N°5' })] },
+    ]) {
       expect((await enviar({ ...valido, ...mal })).status).toBe(400)
     }
   })
