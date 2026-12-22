@@ -6,7 +6,24 @@ import { getHitosForTask, type TaskTypeFlags } from './hitos'
 // progreso/completados) — no de los valores de hora en Odoo directamente,
 // porque un campo de hito en 0 (sin marcar) y uno marcado justo a
 // medianoche son indistinguibles ahí (ver FEATURES.MD).
-export type ProgresoServicio = { estado: 'sin_iniciar' | 'en_proceso' | 'completado'; stepActual: number; totalHitos: number }
+export type ProgresoServicio = {
+  estado: 'sin_iniciar' | 'en_proceso' | 'completado'
+  stepActual: number
+  totalHitos: number
+  /** Quién lo cerró. Sin valor si no está acabado o si no quedó registrado. */
+  cierre?: Cierre
+}
+
+/** Lo que guarda conductor_servicios_completados.cerrado_por */
+export type CerradoPor = 'conductor' | 'oficina'
+/** 'etapa': nadie lo cerró en PayBox, solo cambiaron la etapa en Odoo */
+export type Cierre = CerradoPor | 'etapa'
+
+export const CIERRE_TEXTO: Record<Cierre, { corto: string; largo: string }> = {
+  conductor: { corto: 'conductor', largo: 'Lo cerró el conductor desde su celular' },
+  oficina: { corto: 'oficina', largo: 'Lo cerró la oficina con «Finalizar servicio»' },
+  etapa: { corto: 'oficina', largo: 'La oficina cambió la etapa a «Servicio Finalizado»; el conductor no lo cerró en la app' },
+}
 
 // Desde esta fecha de programación, un servicio en etapa "Servicio
 // Finalizado" (movido en Odoo o desde la tabla) cuenta como acabado aunque
@@ -28,10 +45,14 @@ export function finalizadoPorEtapa(task: Omit<TaskProgreso, 'id'>): boolean {
 export function calcularProgreso(
   task: TaskProgreso,
   progresoMap: Map<number, number>,
-  completadosSet: Set<number>
+  completadosSet: Set<number>,
+  cierresMap?: Map<number, CerradoPor>
 ): ProgresoServicio {
   const totalHitos = getHitosForTask(task).length
-  if (completadosSet.has(task.id) || finalizadoPorEtapa(task)) return { estado: 'completado', stepActual: totalHitos, totalHitos }
+  if (completadosSet.has(task.id)) {
+    return { estado: 'completado', stepActual: totalHitos, totalHitos, cierre: cierresMap?.get(task.id) }
+  }
+  if (finalizadoPorEtapa(task)) return { estado: 'completado', stepActual: totalHitos, totalHitos, cierre: 'etapa' }
   if (progresoMap.has(task.id)) return { estado: 'en_proceso', stepActual: progresoMap.get(task.id) || 0, totalHitos }
   return { estado: 'sin_iniciar', stepActual: 0, totalHitos }
 }
@@ -51,9 +72,10 @@ export function ultimoHitoMarcado(
 
 export function ProgresoBadge({ progreso }: { progreso: ProgresoServicio }) {
   if (progreso.estado === 'completado') {
+    const cierre = progreso.cierre && CIERRE_TEXTO[progreso.cierre]
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium bg-green-100 text-green-700" title="Servicio acabado">
-        <Circle className="h-2 w-2 fill-green-500 text-green-500" /> Acabada
+      <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium bg-green-100 text-green-700" title={cierre ? cierre.largo : 'Servicio acabado'}>
+        <Circle className="h-2 w-2 fill-green-500 text-green-500" /> Acabada{cierre && ` · ${cierre.corto}`}
       </span>
     )
   }

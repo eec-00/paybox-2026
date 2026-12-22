@@ -104,6 +104,9 @@ export async function POST(request: NextRequest) {
       admin.from('conductor_servicios_completados').delete().eq('servicio_id', taskId),
       admin.from('service_locations').delete().eq('task_id', taskId),
       admin.from('conductor_servicio_hito_fotos').delete().eq('servicio_id', taskId),
+      // El registro de marcas no se borra: queda anulado, como constancia
+      admin.from('conductor_marcas').update({ anulada_at: new Date().toISOString() })
+        .eq('servicio_id', taskId).is('anulada_at', null),
     ])
 
     // Borrar también los archivos de las fotos del bucket (hitos-servicio/<id>/).

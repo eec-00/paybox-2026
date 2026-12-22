@@ -4,6 +4,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { odooAuth, odooCall } from '@/lib/odoo'
 import { puedeEditarServicios, puedeVerServicios, SIN_PERMISO_EDITAR } from '@/lib/servicios/permisos'
 import { etapaFinalizadoDe } from '@/lib/servicios/etapas'
+import { faltaSql } from '@/lib/servicios/marcas'
 // Fuerza un servicio a "Servicio Finalizado" sin pasar por el flujo normal del
 // conductor — para cuando el conductor dejó un servicio a medias y no sabe
 // cómo cerrarlo en la app. Mueve la etapa en Odoo y registra el servicio como
@@ -65,11 +66,20 @@ export async function POST(request: NextRequest) {
     }
 
     const codigo = task.name.includes(' - ') ? task.name.split(' - ')[0] : task.name
-    await Promise.all([
-      admin.from('conductor_servicios_progreso').delete().eq('servicio_id', taskId),
-      admin.from('conductor_servicios_completados')
-        .upsert({ conductor_id: conductorId, servicio_id: taskId, servicio_nombre: codigo }),
-    ])
+    // Si el conductor ya lo había cerrado, se respeta: cerró él, no la oficina.
+    const fila = { conductor_id: conductorId, servicio_id: taskId, servicio_nombre: codigo }
+    const sinPisar = { onConflict: 'conductor_id,servicio_id', ignoreDuplicates: true }
+    const registrarCierre = async () => {
+      const { error } = await admin.from('conductor_servicios_completados')
+        .upsert({ ...fila, cerrado_por: 'oficina', cerrado_por_usuario: user.id }, sinPisar)
+      if (!error) return
+      const { error: e } = faltaSql(error)
+        ? await admin.from('conductor_servicios_completados').upsert(fila, sinPisar)
+        : { error }
+      if (e) throw new Error(e.message)
+    }
+    await registrarCierre()
+    await admin.from('conductor_servicios_progreso').delete().eq('servicio_id', taskId)
 
     return NextResponse.json({ ok: true, stageId: stage.id, stageName: stage.name })
   } catch (error: unknown) {

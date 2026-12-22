@@ -4,6 +4,7 @@ import useSWR from 'swr'
 import { useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { fetchAllRows } from '@/lib/supabase/fetchAll'
+import type { CerradoPor } from './progreso'
 
 // Cache en el cliente de la lista de servicios (Trailers y
 // Sobrecostos). Al volver a una pantalla ya visitada la tabla aparece al
@@ -39,6 +40,23 @@ export function useServiciosLista<T>(url: string) {
   }
 }
 
+type Completado = { servicio_id: number; cerrado_por?: CerradoPor | null }
+
+async function fetchCompletados(): Promise<Completado[]> {
+  const supabase = createClient()
+  const traer = (columnas: string) => fetchAllRows<Completado>((from, to) =>
+    supabase.from('conductor_servicios_completados').select(columnas)
+      .order('servicio_id').order('conductor_id').range(from, to)
+      .overrideTypes<Completado[], { merge: false }>()
+  )
+  try {
+    return await traer('servicio_id, cerrado_por')
+  } catch {
+    // Mientras no exista la columna cerrado_por (falta correr su migración)
+    return traer('servicio_id')
+  }
+}
+
 async function fetchProgreso() {
   const supabase = createClient()
   // Paginado: Supabase corta cada consulta en 1000 filas sin avisar, y
@@ -50,10 +68,7 @@ async function fetchProgreso() {
       supabase.from('conductor_servicios_progreso').select('servicio_id, step_actual')
         .order('servicio_id').order('conductor_id').range(from, to)
     ),
-    fetchAllRows<{ servicio_id: number }>((from, to) =>
-      supabase.from('conductor_servicios_completados').select('servicio_id')
-        .order('servicio_id').order('conductor_id').range(from, to)
-    ),
+    fetchCompletados(),
   ])
   return { progreso, completados }
 }
@@ -69,5 +84,13 @@ export function useProgresoServicios() {
     () => new Set((data?.completados ?? []).map((c) => c.servicio_id)),
     [data]
   )
-  return { progresoMap, completadosSet, loading: isLoading, refresh: () => mutate() }
+  // Si más de uno lo cerró (servicio reasignado), manda el cierre del conductor
+  const cierresMap = useMemo(() => {
+    const m = new Map<number, CerradoPor>()
+    for (const c of data?.completados ?? []) {
+      if (c.cerrado_por && m.get(c.servicio_id) !== 'conductor') m.set(c.servicio_id, c.cerrado_por)
+    }
+    return m
+  }, [data])
+  return { progresoMap, completadosSet, cierresMap, loading: isLoading, refresh: () => mutate() }
 }
