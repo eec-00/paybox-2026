@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { odooAuth, odooCall } from '@/lib/odoo'
+import { numeroDeArchivo } from '@/lib/servicios/guias'
 // Datos del servicio que Finanzas > Gastos de Conductores muestra junto a cada
 // gasto (placa, contenedor, nº de guía). gastos_conductor solo guarda el id
 // de la tarea de Odoo, así que se resuelven acá en un solo lote.
@@ -24,13 +25,10 @@ function placaDe(ref: unknown): string | null {
 }
 
 // En Odoo la guía es un PDF adjunto, no un número; el número va en el nombre
-// del archivo: "20523380347-31-EG03-8686.pdf", "GRE_TRANSPORTISTA_20523380347-G010-3198.pdf",
-// "V001-9325.pdf" → serie-correlativo.
+// del archivo. Si no lo trae, se muestra el nombre tal cual.
 function guiaDe(filename: unknown): string | null {
   if (typeof filename !== 'string' || !filename) return null
-  const base = filename.replace(/\.[a-z0-9]+$/i, '')
-  const m = base.match(/([A-Z][A-Z0-9]{3})-(\d{1,8})$/i)
-  return m ? `${m[1].toUpperCase()}-${m[2]}` : base
+  return numeroDeArchivo(filename) ?? filename.replace(/\.[a-z0-9]+$/i, '')
 }
 
 export async function GET(request: NextRequest) {

@@ -7,6 +7,7 @@ import { fechaCorte } from '@/lib/servicios/rango'
 import { createClient } from '@/lib/supabase/server'
 import { odooAuth, odooCall } from '@/lib/odoo'
 import { etapaFinalizadoDe } from '@/lib/servicios/etapas'
+import { ARCHIVO_REMITENTE, ARCHIVO_TRANSPORTISTA } from '@/lib/servicios/guias'
 import { puedeEditarServicios, puedeVerServicios, SIN_PERMISO_EDITAR } from '@/lib/servicios/permisos'
 
 type Acceso =
@@ -81,6 +82,9 @@ const CANDIDATE_X_FIELDS = [
   'x_studio_subtarea_de_devolucion_creada',
   'x_studio_subtarea_de_retiro_creada',
   ...TIPO_SERVICIO_BOOL_FIELDS,
+  // Nombre del PDF de cada guía: de ahí se propone el número
+  ARCHIVO_REMITENTE,
+  ARCHIVO_TRANSPORTISTA,
   // TIEMPOS OPERATIVOS (genéricos, se mantienen por compatibilidad)
   'x_studio_saliendo_de_la_cochera',
   'x_studio_en_cola_de_ingreso',

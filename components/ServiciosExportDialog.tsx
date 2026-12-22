@@ -13,6 +13,7 @@ import { toast } from 'sonner'
 import type ExcelJS from 'exceljs'
 import { saveAs } from 'file-saver'
 import { TIPOS_SERVICIO, tipoServicioLabelFor } from '@/lib/servicios/hitos'
+import type { GuiaServicio } from '@/lib/servicios/guias'
 import { calcularProgreso } from '@/lib/servicios/progreso'
 import {
   GENERAL_COLUMNS, DEFAULT_GENERAL_COLUMNS, GROUP_OPTIONS, RANGE_PRESETS,
@@ -43,6 +44,7 @@ interface Props {
   stages: { id: number; name: string }[]
   progresoMap: Map<number, number>
   completadosSet: Set<number>
+  guiasMap?: Map<number, GuiaServicio>
   /** Filtros que ya tiene puestos la tabla — se usan como punto de partida */
   defaults: ServiciosExportDefaults
 }
@@ -56,7 +58,7 @@ function formatFecha(value: string): string {
   return `${d}/${m}/${y}`
 }
 
-export function ServiciosExportDialog({ open, onOpenChange, tasks, stages, progresoMap, completadosSet, defaults }: Props) {
+export function ServiciosExportDialog({ open, onOpenChange, tasks, stages, progresoMap, completadosSet, guiasMap, defaults }: Props) {
   const [preset, setPreset] = useState<RangePreset>('semana')
   const [customStart, setCustomStart] = useState(toDateStr(new Date()))
   const [customEnd, setCustomEnd] = useState(toDateStr(new Date()))
@@ -140,7 +142,7 @@ export function ServiciosExportDialog({ open, onOpenChange, tasks, stages, progr
     try {
       try { localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(cols.map((c) => c.key))) } catch { /* ignorar */ }
 
-      const ctx = { progresoMap, completadosSet }
+      const ctx = { progresoMap, completadosSet, guiasMap }
       const ExcelJS = (await import('exceljs')).default
       const workbook = new ExcelJS.Workbook()
       const usedNames = new Set<string>()
