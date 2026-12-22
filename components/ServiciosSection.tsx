@@ -27,6 +27,7 @@ import { ServiciosEditModal } from '@/components/ServiciosEditModal'
 import { FiltroBuscable } from '@/components/FiltroBuscable'
 import { ServiciosExportDialog } from '@/components/ServiciosExportDialog'
 import { ServiciosResumenDialog } from '@/components/ServiciosResumenDialog'
+import { GuiaServicioDialog } from '@/components/GuiaServicioDialog'
 import { MarcasRevisarDialog } from '@/components/MarcasRevisarDialog'
 import { tipoServicioLabelFor, TIPOS_SERVICIO } from '@/lib/servicios/hitos'
 import { calcularProgreso, ProgresoBadge, ultimoHitoMarcado, type ProgresoServicio } from '@/lib/servicios/progreso'
@@ -37,6 +38,10 @@ import {
   EXPORT_FORMATS, buildQuimtiaRow, buildEyMRow, buildCroslandRow,
   QUIMTIA_COLUMNS, EYM_COLUMNS, CROSLAND_COLUMNS, type ExportClientFormat,
 } from '@/lib/servicios/exportFormats'
+import {
+  ARCHIVO_REMITENTE, ARCHIVO_TRANSPORTISTA, ESTADOS_GUIA, ESTADOS_SERVICIO_KEYS, guiasDeTarea, numeroDeArchivo, textoConteo, type GuiaServicio,
+} from '@/lib/servicios/guias'
+import { useGuiasServicios } from '@/lib/servicios/useGuias'
 import { useServiciosLista, useProgresoServicios } from '@/lib/servicios/useServicios'
 import { toast } from 'sonner'
 // Solo tipos: la librería (~900 KB) se carga recién al exportar
@@ -190,6 +195,8 @@ type ProgresoCtx = {
   completadosSet: Set<number>
   /** Progreso ya calculado por id de tarea (se arma una vez por carga de datos) */
   cache?: Map<number, ProgresoServicio>
+  guiasMap: Map<number, GuiaServicio>
+  abrirGuia: (t: OdooTask) => void
 }
 
 /** Progreso de la tarea: del caché si está, si no se calcula. Evita
@@ -315,7 +322,40 @@ const COLUMNS: ColumnDef[] = [
       </span>
     ),
   },
+  {
+    key: 'guia', label: 'Guías físicas', headClass: 'min-w-[150px]',
+    sortValue: (t, ctx) => { const [primero] = guiasDeTarea(t, ctx.guiasMap); return primero ? ESTADOS_SERVICIO_KEYS.indexOf(primero.estado) : 99 },
+    render: (t, ctx) => {
+      const conteo = guiasDeTarea(t, ctx.guiasMap)
+      const varias = conteo.reduce((n, c) => n + c.cantidad, 0) > 1
+      return (
+        <button type="button" onClick={() => ctx.abrirGuia(t)} title="Ver o cambiar las guías físicas"
+          aria-label={`Guías físicas de ${servicioCodigo(t)}: ${textoConteo(conteo) || 'sin registrar'}`}
+          className="inline-flex flex-col items-start gap-0.5 hover:opacity-80">
+          {conteo.length === 0 && <span className="px-2 text-muted-foreground">—</span>}
+          {conteo.map(({ estado, cantidad }) => (
+            <span key={estado} className={`px-2 py-0.5 rounded-full border text-xs font-medium ${ESTADOS_GUIA[estado].clase}`}>
+              {varias && `${cantidad} `}{ESTADOS_GUIA[estado].label}
+            </span>
+          ))}
+        </button>
+      )
+    },
+  },
+  {
+    key: 'guiaNumeros', label: 'N° Guías', headClass: 'min-w-[140px]', cellClass: 'font-mono',
+    sortValue: (t, ctx) => numerosGuia(t, ctx.guiasMap).join(' '),
+    render: (t, ctx) => {
+      const numeros = numerosGuia(t, ctx.guiasMap)
+      return numeros.length ? numeros.map((n, i) => <div key={i}>{n}</div>) : '—'
+    },
+  },
 ]
+const COLUMNAS_GUIA_FISICA = new Set(['guia', 'guiaNumeros'])
+
+function numerosGuia(t: OdooTask, guias: Map<number, GuiaServicio>): string[] {
+  return (guias.get(t.id)?.guias ?? []).flatMap((g) => g.numero ?? [])
+}
 
 export function ServiciosSection() {
   // Por defecto solo los últimos DIAS_RECIENTES días; "Ver histórico" baja todo.
@@ -334,7 +374,8 @@ export function ServiciosSection() {
   const loading = lista.loading
   const error = lista.error
   const refrescando = lista.refreshing
-  const fetchData = () => { lista.refresh(); progreso.refresh() }
+  const { guiasMap, disponible: hayGuias, fallo: falloGuias, refresh: refrescarGuias } = useGuiasServicios()
+  const fetchData = () => { lista.refresh(); progreso.refresh(); refrescarGuias() }
 
   // Orden por código de servicio, no alfabético por nombre completo: una
   // subtarea no trae el "S0XXXX" en su propio nombre, así que ordenar por
@@ -355,6 +396,8 @@ export function ServiciosSection() {
   const [fechaFilter, setFechaFilter] = useState(sp.get('fecha') ?? '')
   const [almacenDestinoFilter, setAlmacenDestinoFilter] = useState(sp.get('destino') ?? 'all')
   const [almacenRetiroFilter, setAlmacenRetiroFilter] = useState(sp.get('retiro') ?? 'all')
+  const [guiaFilter, setGuiaFilter] = useState(sp.get('guia') ?? 'all')
+  const [guiaTask, setGuiaTask] = useState<OdooTask | null>(null)
   const [soloSinConductor, setSoloSinConductor] = useState(sp.get('sinconductor') === '1')
   const [page, setPage] = useState(() => Math.max(1, parseInt(sp.get('pag') ?? '1') || 1))
   const [editingTask, setEditingTask] = useState<OdooTask | null>(null)
@@ -387,6 +430,7 @@ export function ServiciosSection() {
     set('fecha', fechaFilter, '')
     set('retiro', almacenRetiroFilter, 'all')
     set('destino', almacenDestinoFilter, 'all')
+    set('guia', guiaFilter, 'all')
     if (soloSinConductor) p.set('sinconductor', '1')
     if (historico) p.set('historico', '1')
     set('orden', sortKey ?? '', 'fecha')
@@ -396,7 +440,7 @@ export function ServiciosSection() {
     window.history.replaceState(window.history.state, '', qs ? `?${qs}` : window.location.pathname)
     guardarUrlLista(qs)
   }, [search, stageFilter, tipoFilter, progresoFilter, conductorFilter, clienteFilter, fechaFilter,
-      almacenRetiroFilter, almacenDestinoFilter, soloSinConductor, historico, sortKey, sortDir, page])
+      almacenRetiroFilter, almacenDestinoFilter, guiaFilter, soloSinConductor, historico, sortKey, sortDir, page])
 
   // Columnas ocultas — se guardan en localStorage por dispositivo, para que
   // cada quien vea la tabla como prefiere sin afectar a los demás.
@@ -425,7 +469,9 @@ export function ServiciosSection() {
       return next
     })
   }
-  const visibleColumns = useMemo(() => COLUMNS.filter((c) => !hiddenColumns.has(c.key)), [hiddenColumns])
+  // Las columnas de guías solo aparecen cuando se pudieron leer
+  const columnas = useMemo(() => COLUMNS.filter((c) => hayGuias || !COLUMNAS_GUIA_FISICA.has(c.key)), [hayGuias])
+  const visibleColumns = useMemo(() => columnas.filter((c) => !hiddenColumns.has(c.key)), [columnas, hiddenColumns])
 
   const handleConfirmReset = async () => {
     if (!resetTask || resetConfirmCode.trim().toUpperCase() !== servicioCodigo(resetTask).toUpperCase()) return
@@ -582,8 +628,8 @@ export function ServiciosSection() {
     [tasks, progresoMap, completadosSet, cierresMap]
   )
   const ctx = useMemo<ProgresoCtx>(
-    () => ({ progresoMap, completadosSet, cache: progresoCache }),
-    [progresoMap, completadosSet, progresoCache]
+    () => ({ progresoMap, completadosSet, cache: progresoCache, guiasMap, abrirGuia: setGuiaTask }),
+    [progresoMap, completadosSet, progresoCache, guiasMap]
   )
   const textoBuscable = useMemo(() => new Map(tasks.map((t) => [t.id, [
     t.name,
@@ -594,7 +640,8 @@ export function ServiciosSection() {
     t.x_studio_referenciabooking || '',
     Array.isArray(t.x_studio_placa) ? t.x_studio_placa[1] : '',
     t.x_studio_agencia || '',
-  ].join(' ').toLowerCase()])), [tasks])
+    ...numerosGuia(t, guiasMap),
+  ].join(' ').toLowerCase()])), [tasks, guiasMap])
   // El input se actualiza al instante; el filtrado de ~1000 filas va detrás
   // sin trabar la escritura en equipos lentos.
   const searchDiferido = useDeferredValue(search)
@@ -613,11 +660,12 @@ export function ServiciosSection() {
       if (clienteFilter !== 'all' && m2oName(t.partner_id) !== clienteFilter) return false
       if (almacenDestinoFilter !== 'all' && m2oName(t.x_studio_almacen_de_destino) !== almacenDestinoFilter) return false
       if (almacenRetiroFilter !== 'all' && m2oName(t.x_studio_almacen_de_retiro) !== almacenRetiroFilter) return false
+      if (hayGuias && guiaFilter !== 'all' && !guiasDeTarea(t, guiasMap).some((c) => c.estado === guiaFilter)) return false
       if (fechaFilter && t.x_studio_fecha_de_la_programacin !== fechaFilter) return false
       if (!q) return true
       return (textoBuscable.get(t.id) ?? '').includes(q)
     })
-  }, [tasks, searchDiferido, textoBuscable, stageFilter, tipoFilter, progresoFilter, ctx, conductorFilter, clienteFilter, almacenDestinoFilter, almacenRetiroFilter, fechaFilter, soloSinConductor])
+  }, [tasks, searchDiferido, textoBuscable, stageFilter, tipoFilter, progresoFilter, ctx, conductorFilter, clienteFilter, almacenDestinoFilter, almacenRetiroFilter, fechaFilter, soloSinConductor, hayGuias, guiaFilter, guiasMap])
 
   // Orden elegido por el usuario tocando un encabezado. "Código" se ordena
   // con el mismo criterio numérico que el orden por defecto de fetchData.
@@ -671,7 +719,10 @@ export function ServiciosSection() {
   const handleAlmacenDestino = (val: string) => { setAlmacenDestinoFilter(val); setPage(1) }
   const handleAlmacenRetiro = (val: string) => { setAlmacenRetiroFilter(val); setPage(1) }
 
+  const handleGuia = (val: string) => { setGuiaFilter(val); setPage(1) }
+
   const clearFilters = () => {
+    setGuiaFilter('all')
     setSearch('')
     setStageFilter('all')
     setTipoFilter('all')
@@ -687,7 +738,7 @@ export function ServiciosSection() {
   const activeFilterCount = [
     stageFilter !== 'all', tipoFilter !== 'all', progresoFilter !== 'all',
     conductorFilter !== 'all', clienteFilter !== 'all', !!fechaFilter,
-    almacenDestinoFilter !== 'all', almacenRetiroFilter !== 'all', soloSinConductor,
+    almacenDestinoFilter !== 'all', almacenRetiroFilter !== 'all', guiaFilter !== 'all', soloSinConductor,
   ].filter(Boolean).length
   const sinConductorCount = useMemo(() => tasks.filter(faltaConductor).length, [tasks])
   const hasFilters = !!search || activeFilterCount > 0
@@ -778,8 +829,20 @@ export function ServiciosSection() {
       stages={stages}
       progresoMap={progresoMap}
       completadosSet={completadosSet}
+      guiasMap={hayGuias ? guiasMap : undefined}
       defaults={{ conductor: conductorFilter, cliente: clienteFilter, tipo: tipoFilter, etapa: stageFilter, progreso: progresoFilter }}
     />
+    {guiaTask && (
+      <GuiaServicioDialog
+        key={guiaTask.id}
+        servicio={{ id: guiaTask.id, codigo: servicioCodigo(guiaTask), cliente: m2oName(guiaTask.partner_id) }}
+        registro={guiasMap.get(guiaTask.id)}
+        sugeridos={{ remitente: numeroDeArchivo(guiaTask[ARCHIVO_REMITENTE]), transportista: numeroDeArchivo(guiaTask[ARCHIVO_TRANSPORTISTA]) }}
+        puedeEditar={puedeEditar}
+        onClose={() => { setGuiaTask(null); refrescarGuias() }}
+        onSaved={() => { setGuiaTask(null); refrescarGuias() }}
+      />
+    )}
     <ServiciosResumenDialog
       open={resumenOpen}
       onOpenChange={setResumenOpen}
@@ -951,7 +1014,7 @@ export function ServiciosSection() {
               <DropdownMenuContent align="end" className="max-h-[70vh] overflow-y-auto">
                 <DropdownMenuLabel>Mostrar/ocultar columnas</DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                {COLUMNS.map((c) => (
+                {columnas.map((c) => (
                   <DropdownMenuCheckboxItem
                     key={c.key}
                     checked={!hiddenColumns.has(c.key)}
@@ -1061,6 +1124,20 @@ export function ServiciosSection() {
 
         <FiltroBuscable value={almacenDestinoFilter} onChange={handleAlmacenDestino} options={almacenDestinoOptions} allLabel="Todos (Destino)" className="w-full sm:w-[180px]" />
 
+        {hayGuias && (
+          <Select value={guiaFilter} onValueChange={handleGuia}>
+            <SelectTrigger className="h-9 text-xs w-full sm:w-[190px]" aria-label="Estado de las guías físicas">
+              <SelectValue placeholder="Guías físicas" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Guías físicas: Todas</SelectItem>
+              {ESTADOS_SERVICIO_KEYS.map((k) => (
+                <SelectItem key={k} value={k}>{ESTADOS_GUIA[k].label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+
         {hasFilters && (
           <Button variant="ghost" size="sm" onClick={clearFilters} className="h-9 px-2 text-muted-foreground hover:text-destructive">
             <XCircle className="h-4 w-4 sm:mr-0 mr-1.5" />
@@ -1087,6 +1164,10 @@ export function ServiciosSection() {
             {soloSinConductor ? 'Ver todos los servicios' : 'Ver solo estas'}
           </Button>
         </div>
+      )}
+
+      {falloGuias && (
+        <p className="text-sm text-warning-ink">No se pudo cargar el estado de las guías físicas. Toca «Actualizar» para reintentar.</p>
       )}
 
       {/* Error */}

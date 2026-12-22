@@ -21,6 +21,7 @@
 //     acá si alguna frase no calza con lo que esperan.
 // ============================================================================
 
+import type { GuiaServicio } from './guias'
 import { getHitosForTask, detectTipoServicio, type TaskTypeFlags } from './hitos'
 import { calcularProgreso } from './progreso'
 
@@ -49,6 +50,8 @@ export interface ExportTask extends TaskTypeFlags {
 export interface ProgresoCtx {
   progresoMap: Map<number, number>
   completadosSet: Set<number>
+  /** Guías físicas registradas. Sin esto (no se pudieron leer) salen en blanco */
+  guiasMap?: Map<number, GuiaServicio>
 }
 
 function stripDiacritics(s: string): string {
