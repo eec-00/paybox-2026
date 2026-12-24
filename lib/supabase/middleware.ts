@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { cookiesDeSesion, debeRenovarCookies, OPCIONES_COOKIE_SESION } from './cookiesSesion'
 
 function clearAuthCookies(response: NextResponse) {
   response.cookies.delete('sb-ensmgozpmqcnkhthqgit-auth-token')
@@ -29,6 +30,8 @@ export async function updateSession(request: NextRequest) {
     request,
   })
 
+  let sesionRefrescada = false
+
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
@@ -38,6 +41,7 @@ export async function updateSession(request: NextRequest) {
           return request.cookies.getAll()
         },
         setAll(cookiesToSet) {
+          sesionRefrescada = true
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value))
           supabaseResponse = NextResponse.next({
             request,
@@ -115,6 +119,15 @@ export async function updateSession(request: NextRequest) {
       url.search = `?next=${encodeURIComponent(request.nextUrl.pathname + request.nextUrl.search)}`
     }
     return NextResponse.redirect(url)
+  }
+
+  // Safari borra a los 7 días sin uso las cookies escritas con JavaScript, y
+  // las del login lo son. Reenviarlas desde el servidor las hace durar. Si
+  // Supabase acaba de refrescar la sesión, setAll ya mandó las nuevas.
+  if (user && !sesionRefrescada && debeRenovarCookies(request)) {
+    for (const { name, value } of cookiesDeSesion(request.cookies.getAll())) {
+      supabaseResponse.cookies.set(name, value, OPCIONES_COOKIE_SESION)
+    }
   }
 
   // IMPORTANT: You *must* return the supabaseResponse object as it is. If you're
