@@ -3,6 +3,7 @@
 import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { updateSession } from '@/lib/supabase/middleware'
+import { codigoLogin } from '@/lib/oficina/motivoLogin'
 import { RUTA_RENOVAR_SESION } from '@/lib/supabase/cookiesSesion'
 
 type Cookie = { name: string; value: string; options?: object }
@@ -57,7 +58,26 @@ describe('cookies de sesión', () => {
   it('sin sesión válida manda al login y no reenvía nada', async () => {
     conSesion = false
     const res = await pedir('/oficina/marcar?m=1', HTML)
-    expect(res.headers.get('location')).toContain('/login?next=')
+    const url = new URL(res.headers.get('location')!)
+    expect(url.pathname).toBe('/login')
+    expect(url.searchParams.get('next')).toBe('/oficina/marcar?m=1')
+    expect(url.searchParams.get('motivo')).toBe('rechazada')
     expect(res.cookies.getAll()).toHaveLength(0)
+  })
+
+  it('avisa al login cuando el navegador no envió ninguna cookie de sesión', async () => {
+    conSesion = false
+    const res = await pedir('/oficina/marcar?m=1', { ...HTML, cookie: 'otra=x' })
+    expect(new URL(res.headers.get('location')!).searchParams.get('motivo')).toBe('sin-cookie')
+  })
+})
+
+describe('motivo del login', () => {
+  it('distingue pestaña nueva o privada, sesión borrada, no enviada y rechazada', () => {
+    expect(codigoLogin('sin-cookie', false, false)).toBe('S1')
+    expect(codigoLogin('sin-cookie', false, true)).toBe('S2')
+    expect(codigoLogin('sin-cookie', true, true)).toBe('S3')
+    expect(codigoLogin('rechazada', false, true)).toBe('S4')
+    expect(codigoLogin(null, false, false)).toBeNull()
   })
 })
