@@ -1,7 +1,10 @@
 import { createBrowserClient } from '@supabase/ssr'
+import { RUTA_RENOVAR_SESION } from './cookiesSesion'
+
+let escuchandoRefresco = false
 
 export function createClient() {
-  return createBrowserClient(
+  const supabase = createBrowserClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
@@ -19,4 +22,17 @@ export function createClient() {
       },
     }
   )
+
+  // Al refrescar, el navegador reescribe las cookies con JavaScript y Safari
+  // las borraría a los 7 días sin uso: se le pide al servidor que las reenvíe.
+  if (typeof window !== 'undefined' && !escuchandoRefresco) {
+    escuchandoRefresco = true
+    supabase.auth.onAuthStateChange((evento) => {
+      if (evento === 'TOKEN_REFRESHED') {
+        fetch(RUTA_RENOVAR_SESION, { method: 'POST' }).catch(() => {})
+      }
+    })
+  }
+
+  return supabase
 }

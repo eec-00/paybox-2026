@@ -70,7 +70,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [router, supabase])
 
   const handleLogout = async () => {
-    await supabase.auth.signOut()
+    // Solo este equipo: por defecto Supabase cierra la sesión en todos.
+    await supabase.auth.signOut({ scope: 'local' })
     router.push('/login')
     router.refresh()
   }

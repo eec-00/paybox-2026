@@ -72,7 +72,8 @@ export function ConductorShell({ conductorName, children }: Props) {
   const supabase = createClient()
 
   const handleLogout = async () => {
-    await supabase.auth.signOut()
+    // Solo este equipo: por defecto Supabase cierra la sesión en todos.
+    await supabase.auth.signOut({ scope: 'local' })
     router.push('/conductor/login')
   }
 
