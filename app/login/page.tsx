@@ -1,9 +1,19 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { codigoLogin, EXPLICACION, type CodigoLogin } from '@/lib/oficina/motivoLogin'
 import { toast } from 'sonner'
 import Image from 'next/image'
+
+const CLAVE_ENTRO = 'paybox:entro'
+const CLAVE_REINTENTO = 'paybox:reintento'
+
+// A dónde volver tras el login (ej. el link del sticker de asistencia); solo rutas internas.
+function destino(): string {
+  const next = new URLSearchParams(window.location.search).get('next')
+  return next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard'
+}
 
 export default function LoginPage() {
   const [email, setEmail] = useState('')
@@ -11,7 +21,29 @@ export default function LoginPage() {
   const [emailError, setEmailError] = useState('')
   const [passwordError, setPasswordError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [codigo, setCodigo] = useState<CodigoLogin | null>(null)
   const supabase = createClient()
+
+  useEffect(() => {
+    const motivo = new URLSearchParams(window.location.search).get('motivo')
+    if (!motivo) return
+    const revisar = async () => {
+      const { data: { session } } = await supabase.auth.getSession()
+      let entroAntes = false
+      try {
+        entroAntes = localStorage.getItem(CLAVE_ENTRO) !== null
+        // Hay sesión pero no llegó al servidor: se vuelve a abrir el link, una
+        // sola vez por toque para no quedar dando vueltas.
+        if (motivo === 'sin-cookie' && session && sessionStorage.getItem(CLAVE_REINTENTO) !== destino()) {
+          sessionStorage.setItem(CLAVE_REINTENTO, destino())
+          window.location.replace(destino())
+          return
+        }
+      } catch {}
+      setCodigo(codigoLogin(motivo, session !== null, entroAntes))
+    }
+    revisar()
+  }, [supabase])
 
   const validateEmail = (value: string) =>
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
@@ -48,9 +80,8 @@ export default function LoginPage() {
     try {
       const { error } = await supabase.auth.signInWithPassword({ email, password })
       if (error) throw error
-      // Vuelve a la página que pidió el login (ej. el link del sticker de asistencia); solo rutas internas.
-      const next = new URLSearchParams(window.location.search).get('next')
-      window.location.href = next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard'
+      try { localStorage.setItem(CLAVE_ENTRO, '1') } catch {}
+      window.location.href = destino()
     } catch (error: any) {
       toast.error(getErrorMessage(error.message || ''))
     } finally {
@@ -112,6 +143,12 @@ export default function LoginPage() {
               Bienvenido a PayBox 2.0 — Eemerson SAC
             </p>
           </div>
+
+          {codigo && (
+            <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              {EXPLICACION[codigo]} <span className="font-mono">({codigo})</span>
+            </p>
+          )}
 
           {/* Formulario */}
           <form className="flex flex-col gap-4" onSubmit={handleLogin} noValidate>

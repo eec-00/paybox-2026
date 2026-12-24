@@ -1,11 +1,24 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 import { cookiesDeSesion, debeRenovarCookies, OPCIONES_COOKIE_SESION } from './cookiesSesion'
+import type { MotivoServidor } from '@/lib/oficina/motivoLogin'
 
 function clearAuthCookies(response: NextResponse) {
   response.cookies.delete('sb-ensmgozpmqcnkhthqgit-auth-token')
   response.cookies.delete('sb-ensmgozpmqcnkhthqgit-auth-token.0')
   response.cookies.delete('sb-ensmgozpmqcnkhthqgit-auth-token.1')
+}
+
+function urlDeLogin(request: NextRequest, motivo: MotivoServidor): URL {
+  const { pathname, search } = request.nextUrl
+  const url = request.nextUrl.clone()
+  url.pathname = pathname.startsWith('/conductor') ? '/conductor/login' : '/login'
+  // El link del sticker de asistencia trae el toque en la URL: tras iniciar
+  // sesión hay que volver a él, si no el toque se pierde.
+  if (pathname.startsWith('/oficina')) {
+    url.search = `?${new URLSearchParams({ next: pathname + search, motivo })}`
+  }
+  return url
 }
 
 function unavailableResponse() {
@@ -81,9 +94,7 @@ export async function updateSession(request: NextRequest) {
         !request.nextUrl.pathname.startsWith('/register') &&
         !request.nextUrl.pathname.startsWith('/auth')
       ) {
-        const url = request.nextUrl.clone()
-        url.pathname = request.nextUrl.pathname.startsWith('/conductor') ? '/conductor/login' : '/login'
-        const response = NextResponse.redirect(url)
+        const response = NextResponse.redirect(urlDeLogin(request, 'rechazada'))
         clearAuthCookies(response)
         return response
       }
@@ -109,16 +120,8 @@ export async function updateSession(request: NextRequest) {
     if (request.nextUrl.pathname.startsWith('/api/')) {
       return NextResponse.json({ error: 'No autenticado' }, { status: 401 })
     }
-    const url = request.nextUrl.clone()
-    url.pathname = request.nextUrl.pathname.startsWith('/conductor')
-      ? '/conductor/login'
-      : '/login'
-    // El link del sticker de asistencia trae el toque en la URL: tras iniciar
-    // sesión hay que volver a él, si no el toque se pierde.
-    if (request.nextUrl.pathname.startsWith('/oficina')) {
-      url.search = `?next=${encodeURIComponent(request.nextUrl.pathname + request.nextUrl.search)}`
-    }
-    return NextResponse.redirect(url)
+    const recibioCookies = cookiesDeSesion(request.cookies.getAll()).length > 0
+    return NextResponse.redirect(urlDeLogin(request, recibioCookies ? 'rechazada' : 'sin-cookie'))
   }
 
   // Safari borra a los 7 días sin uso las cookies escritas con JavaScript, y
