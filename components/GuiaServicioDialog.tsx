@@ -47,6 +47,7 @@ function guiasIniciales(registro: GuiaServicio | undefined, sugeridos: Props['su
 export function GuiaServicioDialog({ servicio, registro, sugeridos, puedeEditar, onClose, onSaved }: Props) {
   const [filas, setFilas] = useState<Fila[]>(() => guiasIniciales(registro, sugeridos).map((g, key) => ({ ...g, key })))
   const [sinGuia, setSinGuia] = useState(registro?.sin_guia ?? false)
+  const [planta, setPlanta] = useState(registro?.planta ?? false)
   const [nota, setNota] = useState(registro?.nota ?? '')
   // Con la que se abrió: si la lista se refresca detrás, el servidor igual
   // detecta que otra persona guardó antes.
@@ -68,14 +69,16 @@ export function GuiaServicioDialog({ servicio, registro, sugeridos, puedeEditar,
     sugeridos[tipo] && !filas.some((f) => f.tipo === tipo && limpiarNumero(f.numero ?? '') === sugeridos[tipo]))
 
   const guardar = async () => {
-    const guias = sinGuia ? [] : validarGuias(filas)
+    // En planta la guía llega después: una fila sin llenar no es una guía
+    const llenas = planta ? filas.filter((f) => limpiarNumero(f.numero ?? '') || f.manual || f.estado !== 'pendiente') : filas
+    const guias = sinGuia ? [] : validarGuias(llenas)
     if (typeof guias === 'string') { toast.error(guias); return }
     setGuardando(true)
     try {
       const res = await fetch('/api/servicios/guias', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ servicio_id: servicio.id, guias, sin_guia: sinGuia, nota, version }),
+        body: JSON.stringify({ servicio_id: servicio.id, guias, sin_guia: sinGuia, planta, nota, version }),
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(body.error || 'No se pudieron guardar las guías')
@@ -96,10 +99,19 @@ export function GuiaServicioDialog({ servicio, registro, sugeridos, puedeEditar,
         </DialogHeader>
 
         <div className="space-y-4 py-1">
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={sinGuia} onCheckedChange={(v) => setSinGuia(v === true)} disabled={bloqueado} />
-            Este servicio no lleva guía / Otro
-          </label>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={sinGuia} onCheckedChange={(v) => { setSinGuia(v === true); if (v === true) setPlanta(false) }} disabled={bloqueado} />
+              Este servicio no lleva guía / Otro
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={planta} onCheckedChange={(v) => { setPlanta(v === true); if (v === true) setSinGuia(false) }} disabled={bloqueado} />
+              Planta
+            </label>
+            {planta && (
+              <p className="pl-6 text-xs text-muted-foreground">No saldrá como pendiente. Puedes guardar sin guía y agregarla cuando llegue.</p>
+            )}
+          </div>
 
           {!sinGuia && (
             <div className="space-y-2">

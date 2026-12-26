@@ -4,13 +4,14 @@ export const ESTADOS_GUIA = {
   pendiente: { label: 'Pendiente', ayuda: 'Aún no llega a oficina', clase: 'bg-warning-soft text-warning-ink border-warning/30' },
   en_oficina: { label: 'En oficina', ayuda: 'Ya llegó a oficina', clase: 'bg-info-soft text-info-ink border-info/30' },
   separada: { label: 'Separada para facturar', ayuda: 'Ya se entregó a facturación', clase: 'bg-success-soft text-success-ink border-success/30' },
+  planta: { label: 'Planta', ayuda: 'La guía puede llegar después', clase: 'bg-purple-50 text-purple-800 border-purple-200 dark:bg-purple-950/50 dark:text-purple-200 dark:border-purple-900' },
   sin_guia: { label: 'Sin guía / Otro', ayuda: 'El servicio no lleva guía', clase: 'bg-muted text-muted-foreground border-border' },
 } as const
 
 /** Estado de un servicio en la tabla y el filtro */
 export type EstadoServicio = keyof typeof ESTADOS_GUIA
-/** Estado de una guía: «sin guía» es del servicio completo */
-export type EstadoGuia = Exclude<EstadoServicio, 'sin_guia'>
+/** Estado de una guía: «planta» y «sin guía» son del servicio completo */
+export type EstadoGuia = Exclude<EstadoServicio, 'planta' | 'sin_guia'>
 export const ESTADOS_SERVICIO_KEYS = Object.keys(ESTADOS_GUIA) as EstadoServicio[]
 export const ESTADOS_GUIA_KEYS: EstadoGuia[] = ['pendiente', 'en_oficina', 'separada']
 
@@ -28,12 +29,14 @@ export interface GuiaServicio {
   servicio_id: number
   guias: Guia[]
   sin_guia: boolean
+  /** Servicio de planta: la guía puede llegar después, no cuenta como pendiente */
+  planta: boolean
   nota: string | null
   updated_at: string
   updated_by: string | null
 }
 
-export const COLUMNAS_GUIA = 'servicio_id, guias, sin_guia, nota, updated_at, updated_by'
+export const COLUMNAS_GUIA = 'servicio_id, guias, sin_guia, planta, nota, updated_at, updated_by'
 
 interface TareaGuia {
   id: number
@@ -41,14 +44,19 @@ interface TareaGuia {
   parent_id?: [number, string] | false
 }
 
+/** «Planta» va con cantidad 0: es una marca del servicio, no una guía */
 export type ConteoGuias = { estado: EstadoServicio; cantidad: number }[]
 
-/** Cuántas guías hay en cada estado, en el orden del proceso. */
-export function contarGuias(g: Pick<GuiaServicio, 'guias' | 'sin_guia'>): ConteoGuias {
+/** Cuántas guías hay en cada estado, en el orden del proceso. En los servicios
+ * de planta va primero «Planta» y las que faltan no se cuentan. */
+export function contarGuias(g: Pick<GuiaServicio, 'guias' | 'sin_guia' | 'planta'>): ConteoGuias {
   if (g.sin_guia) return [{ estado: 'sin_guia', cantidad: 1 }]
-  return ESTADOS_GUIA_KEYS
+  const conteo: ConteoGuias = ESTADOS_GUIA_KEYS
     .map((estado) => ({ estado, cantidad: g.guias.filter((x) => x.estado === estado).length }))
     .filter((c) => c.cantidad > 0)
+  return g.planta
+    ? [{ estado: 'planta', cantidad: 0 }, ...conteo.filter((c) => c.estado !== 'pendiente')]
+    : conteo
 }
 
 /** Estados de las guías de un servicio. Sin guías registradas está pendiente,
@@ -63,10 +71,17 @@ export function guiasDeTarea(t: TareaGuia, guias: Map<number, GuiaServicio>): Co
   return [{ estado: 'pendiente', cantidad: 1 }]
 }
 
+export function etiquetasConteo(conteo: ConteoGuias): { estado: EstadoServicio; texto: string }[] {
+  const total = conteo.reduce((n, c) => n + c.cantidad, 0)
+  return conteo.map(({ estado, cantidad }) => ({
+    estado,
+    texto: total > 1 && cantidad > 0 ? `${cantidad} ${ESTADOS_GUIA[estado].label}` : ESTADOS_GUIA[estado].label,
+  }))
+}
+
 /** "En oficina" · "1 Pendiente, 1 En oficina" (la cantidad solo si hay más de una guía) */
 export function textoConteo(conteo: ConteoGuias): string {
-  const total = conteo.reduce((n, c) => n + c.cantidad, 0)
-  return conteo.map((c) => (total > 1 ? `${c.cantidad} ${ESTADOS_GUIA[c.estado].label}` : ESTADOS_GUIA[c.estado].label)).join(', ')
+  return etiquetasConteo(conteo).map((e) => e.texto).join(', ')
 }
 
 export const MAX_GUIAS = 40
