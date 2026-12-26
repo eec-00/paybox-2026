@@ -10,11 +10,18 @@ import { faltaSql } from './marcas'
 /** Null = todavía no existe la tabla (falta correr su migración). */
 async function fetchGuias(): Promise<GuiaServicio[] | null> {
   const supabase = createClient()
+  const traer = (columnas: string) => fetchAllRows<GuiaServicio>((from, to) =>
+    supabase.from('servicio_guias').select(columnas).order('servicio_id').range(from, to)
+      .overrideTypes<GuiaServicio[], { merge: false }>()
+  )
   try {
-    return await fetchAllRows<GuiaServicio>((from, to) =>
-      supabase.from('servicio_guias').select(COLUMNAS_GUIA).order('servicio_id').range(from, to)
-        .overrideTypes<GuiaServicio[], { merge: false }>()
-    )
+    return await traer(COLUMNAS_GUIA)
+  } catch (e) {
+    if (!faltaSql(e as { code?: string })) throw e
+  }
+  try {
+    // Mientras no exista la columna planta (falta correr su migración)
+    return await traer(COLUMNAS_GUIA.replace('planta, ', ''))
   } catch (e) {
     if (faltaSql(e as { code?: string })) return null
     throw e
@@ -33,6 +40,7 @@ export interface CambioGuia {
   id: number
   guias: GuiaServicio['guias']
   sin_guia: boolean
+  planta: boolean
   cambiado_at: string
   cambiado_por: string | null
 }
@@ -40,7 +48,7 @@ export interface CambioGuia {
 export async function cargarHistorialGuia(servicioId: number): Promise<{ cambios: CambioGuia[]; nombres: Map<string, string> }> {
   const supabase = createClient()
   const { data, error } = await supabase.from('servicio_guias_historial')
-    .select('id, guias, sin_guia, cambiado_at, cambiado_por')
+    .select('id, guias, sin_guia, planta, cambiado_at, cambiado_por')
     .eq('servicio_id', servicioId)
     .order('id', { ascending: false })
     .limit(10)

@@ -39,7 +39,7 @@ import {
   QUIMTIA_COLUMNS, EYM_COLUMNS, CROSLAND_COLUMNS, type ExportClientFormat,
 } from '@/lib/servicios/exportFormats'
 import {
-  ARCHIVO_REMITENTE, ARCHIVO_TRANSPORTISTA, ESTADOS_GUIA, ESTADOS_SERVICIO_KEYS, guiasDeTarea, numeroDeArchivo, textoConteo, type GuiaServicio,
+  ARCHIVO_REMITENTE, ARCHIVO_TRANSPORTISTA, ESTADOS_GUIA, ESTADOS_SERVICIO_KEYS, guiasDeTarea, etiquetasConteo, numeroDeArchivo, textoConteo, type GuiaServicio,
 } from '@/lib/servicios/guias'
 import { useGuiasServicios } from '@/lib/servicios/useGuias'
 import { useServiciosLista, useProgresoServicios } from '@/lib/servicios/useServicios'
@@ -327,15 +327,14 @@ const COLUMNS: ColumnDef[] = [
     sortValue: (t, ctx) => { const [primero] = guiasDeTarea(t, ctx.guiasMap); return primero ? ESTADOS_SERVICIO_KEYS.indexOf(primero.estado) : 99 },
     render: (t, ctx) => {
       const conteo = guiasDeTarea(t, ctx.guiasMap)
-      const varias = conteo.reduce((n, c) => n + c.cantidad, 0) > 1
       return (
         <button type="button" onClick={() => ctx.abrirGuia(t)} title="Ver o cambiar las guías físicas"
           aria-label={`Guías físicas de ${servicioCodigo(t)}: ${textoConteo(conteo) || 'sin registrar'}`}
           className="inline-flex flex-col items-start gap-0.5 hover:opacity-80">
           {conteo.length === 0 && <span className="px-2 text-muted-foreground">—</span>}
-          {conteo.map(({ estado, cantidad }) => (
+          {etiquetasConteo(conteo).map(({ estado, texto }) => (
             <span key={estado} className={`px-2 py-0.5 rounded-full border text-xs font-medium ${ESTADOS_GUIA[estado].clase}`}>
-              {varias && `${cantidad} `}{ESTADOS_GUIA[estado].label}
+              {texto}
             </span>
           ))}
         </button>

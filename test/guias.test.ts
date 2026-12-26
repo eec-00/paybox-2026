@@ -13,7 +13,7 @@ vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => clienteFalso(d
 
 const guia = (over: Partial<Guia> = {}): Guia => ({ tipo: 'remitente', numero: null, estado: 'pendiente', manual: false, ...over })
 const registro = (over: Partial<GuiaServicio> = {}): GuiaServicio => ({
-  servicio_id: 1, guias: [], sin_guia: false, nota: null, updated_at: 'v1', updated_by: null, ...over,
+  servicio_id: 1, guias: [], sin_guia: false, planta: false, nota: null, updated_at: 'v1', updated_by: null, ...over,
 })
 const texto = (t: Parameters<typeof guiasDeTarea>[0], r?: GuiaServicio) => textoConteo(guiasDeTarea(t, new Map(r ? [[1, r]] : [])))
 
@@ -27,6 +27,12 @@ describe('estado de las guías de un servicio', () => {
     const r = registro({ guias: [guia({ estado: 'en_oficina' }), guia(), guia({ estado: 'en_oficina' })] })
     expect(texto({ id: 1 }, r)).toBe('1 Pendiente, 2 En oficina')
     expect(texto({ id: 1, parent_id: [9, 'S1'] }, registro({ guias: [guia({ estado: 'separada' })] }))).toBe('Separada para facturar')
+  })
+  it('planta nunca sale pendiente, tenga o no guías', () => {
+    expect(texto({ id: 1 }, registro({ planta: true }))).toBe('Planta')
+    expect(texto({ id: 1 }, registro({ planta: true, guias: [guia({ numero: 'A-1' })] }))).toBe('Planta')
+    expect(texto({ id: 1 }, registro({ planta: true, guias: [guia(), guia({ estado: 'en_oficina' })] }))).toBe('Planta, En oficina')
+    expect(texto({ id: 1 }, registro({ planta: true, guias: [guia({ estado: 'separada' }), guia({ estado: 'separada' })] }))).toBe('Planta, 2 Separada para facturar')
   })
   it('sin guía y solo nota', () => {
     expect(texto({ id: 1 }, registro({ sin_guia: true }))).toBe('Sin guía / Otro')
@@ -50,7 +56,7 @@ describe('números de guía', () => {
 
 describe('POST /api/servicios/guias', () => {
   const enviar = (body: unknown) => POST(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }) as never)
-  const valido = { servicio_id: 1, guias: [guia({ numero: 'eg03-1', estado: 'en_oficina', manual: true }), guia()], sin_guia: false, nota: '', version: null }
+  const valido = { servicio_id: 1, guias: [guia({ numero: 'eg03-1', estado: 'en_oficina', manual: true }), guia()], sin_guia: false, planta: false, nota: '', version: null }
 
   beforeEach(() => { db = crearDb({ profile: { role: 'admin' } }) })
 
@@ -64,6 +70,12 @@ describe('POST /api/servicios/guias', () => {
   it('«sin guía» descarta la lista', async () => {
     expect((await enviar({ ...valido, sin_guia: true })).status).toBe(200)
     expect(db.tablas.servicio_guias).toMatchObject([{ sin_guia: true, guias: [] }])
+  })
+
+  it('planta se guarda con o sin guías, pero no junto a «sin guía»', async () => {
+    expect((await enviar({ ...valido, planta: true, guias: [] })).status).toBe(200)
+    expect(db.tablas.servicio_guias).toMatchObject([{ planta: true, sin_guia: false, guias: [] }])
+    expect((await enviar({ ...valido, planta: true, sin_guia: true })).status).toBe(400)
   })
 
   it('no pisa el cambio de otra persona', async () => {
@@ -84,7 +96,7 @@ describe('POST /api/servicios/guias', () => {
 
   it('rechaza datos inválidos', async () => {
     for (const mal of [
-      { servicio_id: 0 }, { sin_guia: 'si' }, { guias: null }, { guias: [null] }, { guias: [{ ...guia(), estado: 'sin_guia' }] },
+      { servicio_id: 0 }, { sin_guia: 'si' }, { planta: 'si' }, { guias: null }, { guias: [null] }, { guias: [{ ...guia(), estado: 'sin_guia' }] },
       { guias: [{ ...guia(), tipo: 'otro' }] }, { guias: [{ ...guia(), manual: 1 }] }, { guias: [guia({ numero: 'N°5' })] },
     ]) {
       expect((await enviar({ ...valido, ...mal })).status).toBe(400)

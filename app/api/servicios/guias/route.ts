@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { puedeEditarServicios, puedeVerServicios, SIN_PERMISO_EDITAR } from '@/lib/servicios/permisos'
+import { faltaSql } from '@/lib/servicios/marcas'
 import { validarGuias } from '@/lib/servicios/guias'
 
 const error400 = (error: string) => NextResponse.json({ error }, { status: 400 })
@@ -27,9 +28,11 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json().catch(() => null) ?? {}
-    const { servicio_id, sin_guia, version } = body
+    const { servicio_id, sin_guia, planta, version } = body
     if (!Number.isInteger(servicio_id) || servicio_id <= 0) return error400('Servicio inválido')
     if (typeof sin_guia !== 'boolean') return error400('Falta indicar si el servicio lleva guía')
+    if (typeof planta !== 'boolean') return error400('Falta indicar si el servicio es de planta')
+    if (planta && sin_guia) return error400('Elige solo una: «Planta» o «no lleva guía»')
     const guias = sin_guia ? [] : validarGuias(body.guias)
     if (typeof guias === 'string') return error400(guias)
     const nota = String(body.nota ?? '').trim()
@@ -46,11 +49,12 @@ export async function POST(request: NextRequest) {
     }
 
     const { error } = await admin.from('servicio_guias').upsert({
-      servicio_id, guias, sin_guia,
+      servicio_id, guias, sin_guia, planta,
       nota: nota || null,
       updated_at: new Date().toISOString(),
       updated_by: user.id,
     }, { onConflict: 'servicio_id' })
+    if (faltaSql(error)) throw new Error('Falta actualizar la base de datos (migración de «Planta»)')
     if (error) throw new Error(error.message)
 
     return NextResponse.json({ ok: true })
