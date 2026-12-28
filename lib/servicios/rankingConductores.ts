@@ -87,8 +87,32 @@ export interface RankingConductor {
   factores: Record<FactorPuntaje, number | null>
 }
 
+/** Un servicio del periodo, con lo que se midió en él */
+export interface ServicioRanking {
+  id: number
+  /** S0XXXX; las subtareas usan el del servicio padre */
+  codigo: string
+  fecha: string
+  conductor: string | null
+  /** Placa del tracto (últimos 6 caracteres), si está asignada */
+  placa: string | null
+  cliente: string | null
+  tipo: TipoServicioKey
+  terminado: boolean
+  /** El conductor marcó al menos una hora o subió una foto. Sin terminar y sin nada en la app: null (todavía no se sabe) */
+  conApp: boolean | null
+  /** Subió todas las fotos obligatorias (null = sin terminar o no se pedían) */
+  fotosCompletas: boolean | null
+  fotosPedidas: number
+  fotosEnviadas: number
+  /** Llegó a tiempo a la cita (null = sin cita u hora de llegada) */
+  aTiempo: boolean | null
+}
+
 export interface RankingResultado {
   conductores: RankingConductor[]
+  /** Todos los servicios del periodo, del más reciente al más antiguo */
+  servicios: ServicioRanking[]
   total: number
   terminados: number
   sinConductor: number
@@ -276,6 +300,51 @@ function nuevoAcum(nombre: string): Acum {
   }
 }
 
+/** "S01152 - Servicio de transporte (…)" → "S01152" */
+function codigoDe(t: RankingTask): string {
+  const nombre = t.parent_id ? t.parent_id[1] : typeof t.name === 'string' ? t.name : ''
+  return nombre.split(' - ')[0] || `#${t.id}`
+}
+
+function placaDe(t: RankingTask): string | null {
+  const v = t.x_studio_placa
+  return (Array.isArray(v) && typeof v[1] === 'string' && v[1].slice(-6).trim()) || null
+}
+
+export interface ClienteCantidad { cliente: string; cantidad: number }
+export const SIN_CLIENTE = 'Sin cliente'
+
+/** Servicios por cliente, de mayor a menor. */
+export function contarPorCliente(servicios: ServicioRanking[]): ClienteCantidad[] {
+  const m = new Map<string, number>()
+  for (const s of servicios) { const c = s.cliente ?? SIN_CLIENTE; m.set(c, (m.get(c) ?? 0) + 1) }
+  return Array.from(m, ([cliente, cantidad]) => ({ cliente, cantidad }))
+    .sort((a, b) => b.cantidad - a.cantidad || a.cliente.localeCompare(b.cliente, 'es'))
+}
+
+/** Placas que manejó en el periodo, la más usada primero. */
+export function placasDe(servicios: ServicioRanking[]): string[] {
+  const m = new Map<string, number>()
+  for (const s of servicios) if (s.placa) m.set(s.placa, (m.get(s.placa) ?? 0) + 1)
+  return Array.from(m).sort((a, b) => b[1] - a[1]).map(([p]) => p)
+}
+
+/** Serie por día (días sin servicios en cero). */
+export function serviciosPorDia(servicios: ServicioRanking[], start: string, end: string) {
+  const m = new Map<string, { terminados: number; porTerminar: number }>()
+  for (const s of servicios) {
+    const d = m.get(s.fecha) ?? { terminados: 0, porTerminar: 0 }
+    if (s.terminado) d.terminados++; else d.porTerminar++
+    m.set(s.fecha, d)
+  }
+  return diasDelRango(start, end).map((fecha) => ({ fecha, ...(m.get(fecha) ?? { terminados: 0, porTerminar: 0 }) }))
+}
+
+/** Orden por cantidad de servicios: más programados primero; a igualdad, más terminados. */
+export function porServicios(a: RankingConductor, b: RankingConductor): number {
+  return b.total - a.total || b.terminados - a.terminados || a.nombre.localeCompare(b.nombre, 'es')
+}
+
 /** Ordena por puntaje general (los de pocos datos al final); a igualdad, por terminados. */
 export function calcularRanking(tasks: RankingTask[], op: RankingOpciones, app: DatosApp = DATOS_APP_VACIOS): RankingResultado {
   const porId = new Map(tasks.map((t) => [t.id, t]))
@@ -283,15 +352,12 @@ export function calcularRanking(tasks: RankingTask[], op: RankingOpciones, app: 
   const porConductor = new Map<string, Acum>()
   const global = nuevoAcum('')
   let sinConductor = 0
-  const dia = new Map<string, { terminados: number; porTerminar: number }>()
+  const servicios: ServicioRanking[] = []
 
   for (const t of delPeriodo) {
     const fin = esFinalizado(t, app.completados)
     const tipo = detectTipoServicio(t)
     const fecha = fechaDe(t, porId)!
-    const d = dia.get(fecha) ?? { terminados: 0, porTerminar: 0 }
-    if (fin) d.terminados++; else d.porTerminar++
-    dia.set(fecha, d)
 
     const nombre = t.x_studio_conductor ? t.x_studio_conductor[1] : null
     if (!nombre) sinConductor++
@@ -314,14 +380,24 @@ export function calcularRanking(tasks: RankingTask[], op: RankingOpciones, app: 
     sumar('fotosTotal', fotos.length)
     sumar('fotosConGps', fotos.filter((f) => f.gps).length)
 
+    const pasosGps = app.pasosConGps.get(t.id) ?? new Set<number>()
+    const pasoProgreso = app.progreso.get(t.id) ?? 0
+    const fila: ServicioRanking = {
+      id: t.id, codigo: codigoDe(t), fecha, conductor: nombre, placa: placaDe(t), cliente: cli ? cli[1] : null, tipo, terminado: fin,
+      conApp: pasosGps.size > 0 || pasoProgreso > 0 || fotos.length > 0 ? true : null,
+      fotosCompletas: null, fotosPedidas: 0, fotosEnviadas: 0, aTiempo: null,
+    }
+    servicios.push(fila)
+
     // Puntualidad: primera llegada (el hito después de «Inicio de ruta») vs.
     // la hora de cita. Solo servicios principales con ambas horas.
     const cita = t.x_studio_hora_de_cita
     const llegadaHito = hitos[0]?.key === 'inicio_ruta' ? hitos[1] : undefined
     if (!t.parent_id && tieneHora(cita) && llegadaHito && tieneHora(t[llegadaHito.field])) {
       const dif = difCitaMin(t[llegadaHito.field] as number, cita as number)
+      fila.aTiempo = dif <= TOLERANCIA_CITA_MIN
       sumar('citasMedidas')
-      if (dif <= TOLERANCIA_CITA_MIN) sumar('citasATiempo')
+      if (fila.aTiempo) sumar('citasATiempo')
       else sumar('minutosAtraso', dif)
     }
 
@@ -329,8 +405,6 @@ export function calcularRanking(tasks: RankingTask[], op: RankingOpciones, app: 
     sumar('terminados')
 
     // Horas de un servicio terminado: quién las llenó
-    const pasosGps = app.pasosConGps.get(t.id) ?? new Set<number>()
-    const pasoProgreso = app.progreso.get(t.id) ?? 0
     const cerradoEnApp = cerradoPorConductor(t.id, hitos.length, pasosGps, app.completados)
     let propias = 0, oficina = 0, vacias = 0
     hitos.forEach((h, i) => {
@@ -343,16 +417,19 @@ export function calcularRanking(tasks: RankingTask[], op: RankingOpciones, app: 
     sumar('horasConductor', propias)
     sumar('horasOficina', oficina)
     sumar('horasVacias', vacias)
-    if (propias > 0 || fotos.length > 0) sumar('terminadosConApp')
+    fila.conApp = propias > 0 || fotos.length > 0
+    if (fila.conApp) sumar('terminadosConApp')
 
     for (const h of hitos) {
       if (h.foto === 'si') {
         sumar('fotosPedidas')
-        if (conFoto.has(h.key)) sumar('fotosEnviadas')
+        fila.fotosPedidas++
+        if (conFoto.has(h.key)) { sumar('fotosEnviadas'); fila.fotosEnviadas++ }
       } else if (conFoto.has(h.key)) {
         sumar('fotosExtra')
       }
     }
+    if (fila.fotosPedidas > 0) fila.fotosCompletas = fila.fotosEnviadas === fila.fotosPedidas
   }
 
   const maxTerminados = Math.max(0, ...Array.from(porConductor.values()).map((a) => a.terminados))
@@ -388,6 +465,7 @@ export function calcularRanking(tasks: RankingTask[], op: RankingOpciones, app: 
 
   return {
     conductores,
+    servicios: servicios.sort((a, b) => b.fecha.localeCompare(a.fecha) || b.codigo.localeCompare(a.codigo)),
     total: global.total,
     terminados: global.terminados,
     sinConductor,
@@ -401,7 +479,7 @@ export function calcularRanking(tasks: RankingTask[], op: RankingOpciones, app: 
     fotosTotal: global.fotosTotal,
     citasMedidas: global.citasMedidas,
     citasATiempo: global.citasATiempo,
-    porDia: diasDelRango(op.start, op.end).map((fecha) => ({ fecha, ...(dia.get(fecha) ?? { terminados: 0, porTerminar: 0 }) })),
+    porDia: serviciosPorDia(servicios, op.start, op.end),
     porTipo,
   }
 }
