@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { calcularRanking, calcularPuntaje, desglosePuntaje, difCitaMin, type RankingTask, type DatosApp } from './rankingConductores'
+import { calcularRanking, calcularPuntaje, contarPorCliente, placasDe, porServicios, serviciosPorDia, desglosePuntaje, difCitaMin, type RankingTask, type DatosApp } from './rankingConductores'
 import { TIPOS_SERVICIO } from './hitos'
 
 let nextId = 1
@@ -184,5 +184,55 @@ describe('desglosePuntaje', () => {
     const d = desglosePuntaje({ horas: 100, fotos: 100, volumen: 100, app: 100, puntualidad: null })
     expect(d.find((x) => x.factor === 'puntualidad')).toMatchObject({ puntos: 0, maximo: 0 })
     expect(Math.round(d.find((x) => x.factor === 'horas')!.maximo * 10) / 10).toBe(33.3)
+  })
+})
+
+describe('servicios del periodo (perfil del conductor y tabla)', () => {
+  const placa = (p: string): [number, string] => [1, `Volvo/FH/${p}`]
+
+  it('guarda código, placa y lo medido en cada servicio, del más reciente al más antiguo', () => {
+    const viejo = t({ name: 'S00001 - Transporte', x_studio_conductor: ana, x_studio_placa: placa('ABC123'), stage_id: FIN, x_studio_es_despacho: true,
+      x_studio_hora_de_cita: 8, [DESPACHO[1].field]: 10 })
+    const nuevo = t({ name: 'S00002 - Transporte', x_studio_conductor: ana, x_studio_fecha_de_la_programacin: '2026-12-12' })
+    const sub = t({ name: 'Devolución de vacío', parent_id: [viejo.id, 'S00001 - Transporte'], partner_id: false, x_studio_fecha_de_la_programacin: false })
+    const fotos = new Map([[viejo.id, [{ hito_key: 'inicio_carga', gps: true }]]])
+    const r = calcularRanking([viejo, nuevo, sub], { ...rango, incluirSubtareas: true }, app({ fotos }))
+    expect(r.servicios.map((s) => s.codigo)).toEqual(['S00002', 'S00001', 'S00001'])
+    expect(r.servicios.find((s) => s.id === viejo.id)).toMatchObject({
+      placa: 'ABC123', cliente: 'QUIMTIA', terminado: true, conApp: true, fotosPedidas: 3, fotosEnviadas: 1, fotosCompletas: false, aTiempo: false,
+    })
+    // Sin terminar y sin nada en la app: no se marca como falta
+    expect(r.servicios.find((s) => s.id === nuevo.id)).toMatchObject({ placa: null, conApp: null, fotosCompletas: null, aTiempo: null })
+    expect(r.servicios.find((s) => s.id === sub.id)).toMatchObject({ conductor: null, cliente: 'QUIMTIA' })
+  })
+
+  it('un terminado sin nada en la app sí cuenta como sin app', () => {
+    const r = calcularRanking([t({ x_studio_conductor: ana, stage_id: FIN })], rango)
+    expect(r.servicios[0].conApp).toBe(false)
+  })
+
+  it('agrupa por cliente, placa y día', () => {
+    const r = calcularRanking([
+      t({ x_studio_conductor: ana, x_studio_placa: placa('AAA111') }),
+      t({ x_studio_conductor: ana, x_studio_placa: placa('BBB222'), partner_id: [3, 'E&M'], stage_id: FIN }),
+      t({ x_studio_conductor: ana, x_studio_placa: placa('BBB222'), partner_id: [3, 'E&M'] }),
+      t({ x_studio_conductor: ana, partner_id: false }),
+    ], rango)
+    expect(contarPorCliente(r.servicios)).toEqual([
+      { cliente: 'E&M', cantidad: 2 }, { cliente: 'QUIMTIA', cantidad: 1 }, { cliente: 'Sin cliente', cantidad: 1 },
+    ])
+    expect(placasDe(r.servicios)).toEqual(['BBB222', 'AAA111'])
+    expect(serviciosPorDia(r.servicios, '2026-12-10', '2026-12-11')).toEqual([
+      { fecha: '2026-12-10', terminados: 1, porTerminar: 3 }, { fecha: '2026-12-11', terminados: 0, porTerminar: 0 },
+    ])
+  })
+
+  it('por servicios: manda el total programado y desempatan los terminados', () => {
+    const r = calcularRanking([
+      t({ x_studio_conductor: ana }), t({ x_studio_conductor: ana }),
+      t({ x_studio_conductor: beto, stage_id: FIN }), t({ x_studio_conductor: beto }),
+      t({ x_studio_conductor: [3, 'Carla'], stage_id: FIN }),
+    ], rango)
+    expect([...r.conductores].sort(porServicios).map((c) => c.nombre)).toEqual(['Beto', 'Ana', 'Carla'])
   })
 })
