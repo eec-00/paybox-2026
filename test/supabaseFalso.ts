@@ -41,6 +41,9 @@ class Consulta implements PromiseLike<Respuesta> {
   }
   delete() { this.op = 'delete'; return this }
   eq(k: string, v: unknown) { this.filtros.push(f => f[k] === v); return this }
+  in(k: string, vs: unknown[]) { this.filtros.push(f => vs.includes(f[k])); return this }
+  /** Solo cubre `.is(columna, null)` */
+  is(k: string) { this.filtros.push(f => f[k] === null || f[k] === undefined); return this }
   /** Solo cubre `.not(columna, 'is', null)` */
   not(k: string) { this.filtros.push(f => f[k] !== null && f[k] !== undefined); return this }
   limit(n: number) { this.tope = n; return this }

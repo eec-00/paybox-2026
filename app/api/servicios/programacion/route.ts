@@ -1,0 +1,141 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createAdminClient } from '@/lib/supabase/admin'
+import { faltaSql } from '@/lib/servicios/marcas'
+import {
+  CAMPOS, CAMPOS_LIBRES, COLOR_VALIDO, estaBloqueada, limpiarValor, MAX_CAMBIOS, normalizarPlaca,
+  type Campo, type FilaProgramacion,
+} from '@/lib/servicios/programacion'
+import { error400, error500, exigirServicios, FALTA_SQL, TABLA } from '@/lib/servicios/programacionServidor'
+
+type Admin = ReturnType<typeof createAdminClient>
+type ErrorDb = { code?: string; message: string } | null
+
+const FECHA = /^\d{4}-\d{2}-\d{2}$/
+const esFecha = (x: unknown): x is string => typeof x === 'string' && FECHA.test(x) && !Number.isNaN(Date.parse(x))
+const esCampo = (x: string): x is Campo => (CAMPOS as readonly string[]).includes(x)
+const esId = (x: unknown): x is number => Number.isInteger(x) && (x as number) > 0
+
+/** PGRST202 = no existe la función */
+function revisarError(error: ErrorDb) {
+  if (error) throw new Error(faltaSql(error) || error.code === 'PGRST202' ? FALTA_SQL : error.message)
+}
+
+function limpiarCampos(campos: unknown): Partial<Record<Campo, string | null>> | null {
+  if (!campos || typeof campos !== 'object') return null
+  const entradas = Object.entries(campos)
+  if (!entradas.length || !entradas.every(([k]) => esCampo(k))) return null
+  return Object.fromEntries(entradas.map(([k, v]) => [k, limpiarValor(k as Campo, v)]))
+}
+
+/** Guarda los cambios de una fila. Devuelve la fila, o null si ya no se puede tocar. */
+async function editarFila(admin: Admin, id: number, campos: Partial<Record<Campo, string | null>>, usuario: string) {
+  const soloNotas = Object.keys(campos).every((c) => CAMPOS_LIBRES.has(c as Campo))
+  const base = { ...campos, updated_at: new Date().toISOString(), updated_by: usuario }
+  const consulta = soloNotas
+    ? admin.from(TABLA).update(base).eq('id', id)
+    // La condición va en el mismo UPDATE: si alguien la está enviando, no se toca
+    : admin.from(TABLA).update({ ...base, envio_estado: 'pendiente', envio_error: null })
+      .eq('id', id).in('envio_estado', ['pendiente', 'error']).is('codigo', null).is('odoo_order_id', null)
+  const { data, error } = await consulta.select('*').maybeSingle()
+  revisarError(error)
+  return data as FilaProgramacion | null
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const usuario = await exigirServicios('editar')
+    if (usuario instanceof NextResponse) return usuario
+    const body = await request.json().catch(() => null) ?? {}
+    const admin = createAdminClient()
+
+    switch (body.accion) {
+      case 'crear_dias': {
+        if (!esFecha(body.desde) || !esFecha(body.hasta)) return error400('Fechas inválidas')
+        const { data, error } = await admin.rpc('programacion_crear_dias', { p_desde: body.desde, p_hasta: body.hasta, p_usuario: usuario })
+        revisarError(error)
+        return NextResponse.json({ creadas: data })
+      }
+
+      case 'editar': {
+        const cambios: unknown = body.cambios
+        if (!Array.isArray(cambios) || !cambios.length || cambios.length > MAX_CAMBIOS) return error400(`Se pueden cambiar hasta ${MAX_CAMBIOS} filas a la vez`)
+        const limpios = cambios.map((c) => ({ id: c?.id, campos: limpiarCampos(c?.campos) }))
+        if (!limpios.every((c) => esId(c.id) && c.campos)) return error400('Cambios inválidos')
+        const filas: FilaProgramacion[] = []
+        const rechazadas: number[] = []
+        for (let i = 0; i < limpios.length; i += 10) {
+          await Promise.all(limpios.slice(i, i + 10).map(async ({ id, campos }) => {
+            const fila = await editarFila(admin, id, campos!, usuario)
+            if (fila) filas.push(fila)
+            else rechazadas.push(id)
+          }))
+        }
+        return NextResponse.json({ filas, rechazadas })
+      }
+
+      case 'agregar': {
+        if (!esFecha(body.fecha) || typeof body.orden !== 'number' || !Number.isFinite(body.orden)) return error400('Fila inválida')
+        const campos = body.campos === undefined ? {} : limpiarCampos(body.campos)
+        if (!campos) return error400('Fila inválida')
+        const { data, error } = await admin.from(TABLA)
+          .insert({ ...campos, fecha: body.fecha, orden: body.orden, updated_by: usuario }).select('*').single()
+        revisarError(error)
+        return NextResponse.json({ fila: data })
+      }
+
+      case 'eliminar': {
+        if (!esId(body.id)) return error400('Fila inválida')
+        const { data: fila, error } = await admin.from(TABLA).select('*').eq('id', body.id).maybeSingle()
+        revisarError(error)
+        if (!fila) return NextResponse.json({ ok: true })
+        if (estaBloqueada(fila as FilaProgramacion)) return NextResponse.json({ error: 'Ya está en Odoo: no se puede eliminar desde aquí' }, { status: 409 })
+        const { data: borrada, error: errorBorrar } = await admin.from(TABLA).delete()
+          .eq('id', body.id).in('envio_estado', ['pendiente', 'error']).is('odoo_order_id', null).select('id').maybeSingle()
+        revisarError(errorBorrar)
+        if (!borrada) return NextResponse.json({ error: 'Alguien la está enviando a Odoo en este momento' }, { status: 409 })
+        return NextResponse.json({ ok: true })
+      }
+
+      case 'importar': {
+        const filas: unknown = body.filas
+        if (!Array.isArray(filas) || !filas.length || filas.length > 1000) return error400('Se pueden importar entre 1 y 1000 filas a la vez')
+        if (!filas.every((f) => f && esFecha(f.fecha))) return error400('Hay filas sin fecha')
+        const limpias = filas.map((f, i) => ({
+          ...Object.fromEntries(CAMPOS.map((c) => [c, limpiarValor(c, f[c])])),
+          fecha: f.fecha, orden: i + 1, codigo: String(f.codigo ?? '').trim() || null,
+        }))
+        const { data, error } = await admin.rpc('programacion_importar', { p_filas: limpias, p_usuario: usuario })
+        revisarError(error)
+        return NextResponse.json({ dias: data ?? [] })
+      }
+
+      case 'camion': {
+        const placa = normalizarPlaca(body.placa)
+        if (!/^[A-Z0-9]{5,8}$/.test(placa)) return error400('Placa inválida')
+        const { error } = body.quitar === true
+          ? await admin.from('programacion_camiones').delete().eq('placa', placa)
+          : await admin.from('programacion_camiones').upsert(
+            { placa, conductor: limpiarValor('conductor', body.conductor), updated_at: new Date().toISOString(), updated_by: usuario }, { onConflict: 'placa' })
+        revisarError(error)
+        return NextResponse.json({ ok: true })
+      }
+
+      case 'color': {
+        const cliente = limpiarValor('cliente', body.cliente)
+        if (!cliente) return error400('Falta el cliente')
+        const color = String(body.color ?? '').toLowerCase()
+        if (body.quitar !== true && !COLOR_VALIDO.test(color)) return error400('Color inválido')
+        const { error } = body.quitar === true
+          ? await admin.from('programacion_colores').delete().eq('cliente', cliente)
+          : await admin.from('programacion_colores').upsert({ cliente, color, updated_at: new Date().toISOString(), updated_by: usuario }, { onConflict: 'cliente' })
+        revisarError(error)
+        return NextResponse.json({ ok: true })
+      }
+
+      default:
+        return error400('Acción desconocida')
+    }
+  } catch (e) {
+    return error500('POST /api/servicios/programacion', e)
+  }
+}
