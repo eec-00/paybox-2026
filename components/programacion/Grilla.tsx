@@ -6,7 +6,7 @@ import { ChevronDown, MoreVertical } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { fechaUTC } from '@/lib/fechas'
-import { estaBloqueada, situacion, type Campo, type FilaProgramacion, type Situacion } from '@/lib/servicios/programacion'
+import { puedeCambiar, situacion, type Campo, type FilaProgramacion, type Situacion } from '@/lib/servicios/programacion'
 import { escribirCopiado, leerPegado } from '@/lib/servicios/programacionExcel'
 import type { Cambio } from '@/lib/servicios/useProgramacion'
 import { ANCHO_NUMERO, COLUMNAS, esEditable, FIJAS, izquierdaDe, textoDe, type ColumnaId } from './columnas'
@@ -35,14 +35,15 @@ const limitar = (n: number, max: number) => Math.max(0, Math.min(n, max))
 const nombreDia = (f: string) => fechaUTC(f).toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })
 
 const carenciaDe = (f: FilaProgramacion, s: Situacion) =>
-  f.envio_estado === 'error' && f.envio_error ? f.envio_error
+  s.tipo === 'cancelada' ? 'Cancelado en Odoo. Si va otra vez, duplica la fila'
+    : f.envio_estado === 'error' && f.envio_error ? f.envio_error
     : s.tipo === 'incompleta' ? s.mensaje
       : s.tipo === 'enviando' ? 'Enviando a Odoo…'
         : f.envio_estado === 'enviando' ? 'El envío se cortó: vuelve a enviarla' : ''
 
 export function Grilla({ filas, colores, opciones, detalleOpcion, hoy, puedeEditar, onEditar, onDeshacer, onMenu }: Props) {
   const [sel, setSel] = useState<Seleccion | null>(null)
-  const [editor, setEditor] = useState<{ id: number; campo: Campo; texto: string; reemplaza: boolean; celda: DOMRect } | null>(null)
+  const [editor, setEditor] = useState<{ id: number; campo: Campo; texto: string; reemplaza: boolean; celda: DOMRect; scroll: string } | null>(null)
   const caja = useRef<HTMLDivElement>(null)
   const arrastrando = useRef(false)
   // En el celular, tres columnas fijas taparían casi toda la pantalla
@@ -91,23 +92,26 @@ export function Grilla({ filas, colores, opciones, detalleOpcion, hoy, puedeEdit
     elegir({ fila: limitar(base.fila + df, maxFila), col: limitar(base.col + dc, maxCol) }, extender)
   }
 
+  const posicion = () => `${caja.current?.scrollTop},${caja.current?.scrollLeft}`
+
   const abrirEditor = (c: Celda, texto?: string) => {
     const f = filas[c.fila]
     const { id } = COLUMNAS[c.col]
     const td = nodo(c)
     if (!f || !td || !puedeEditar || !esEditable(id)) return
-    if (estaBloqueada(f) && !['sub_cliente', 'zona', 'detalle_devolucion', 'observacion'].includes(id)) {
-      toast.info(`${f.codigo ?? 'Este servicio'} ya está en Odoo: ese dato se cambia desde Trailers`)
+    if (!puedeCambiar(f, id)) {
+      toast.info(f.odoo_cancelado ? `${f.codigo} está cancelado en Odoo: ese dato ya no se cambia` : 'Se está enviando a Odoo: espera un momento o vuelve a enviarla')
       return
     }
-    setEditor({ id: f.id, campo: id, texto: texto ?? f[id] ?? '', reemplaza: texto !== undefined, celda: td.getBoundingClientRect() })
+    setEditor({ id: f.id, campo: id, texto: texto ?? f[id] ?? '', reemplaza: texto !== undefined, celda: td.getBoundingClientRect(), scroll: posicion() })
   }
   const cerrarEditor = (volver: boolean) => {
     setEditor(null)
     if (volver) caja.current?.focus({ preventScroll: true })
   }
-  // El editor flota sobre la celda: si la tabla se desplaza, se cierra guardando
-  const alDesplazar = () => { if (editor) (document.activeElement as HTMLElement | null)?.blur() }
+  // El editor flota sobre la celda: si la tabla se desplaza, se cierra guardando.
+  // El aviso de un desplazamiento anterior puede llegar con el editor ya abierto: ese no cuenta.
+  const alDesplazar = () => { if (editor && editor.scroll !== posicion()) (document.activeElement as HTMLElement | null)?.blur() }
 
   const celdasDelRango = (valor: (f: number, c: number) => string | null) => {
     if (!rango) return []
@@ -301,11 +305,12 @@ const FilaGrilla = memo(function FilaGrilla({ f, i, separador, color, c1, c2, fi
   onMenu: (f: FilaProgramacion, x: number, y: number) => void
 }) {
   const s = situacion(f)
-  const enviada = s.tipo === 'enviada'
+  const cancelada = s.tipo === 'cancelada'
+  const enviada = s.tipo === 'enviada' || cancelada
   const conError = f.envio_estado === 'error'
   const faltan = new Set<ColumnaId>(s.tipo === 'incompleta' ? s.campos : [])
   const carencia = carenciaDe(f, s)
-  const fondo = color ?? (enviada ? '#e3e3e3' : conError ? '#fff2cc' : '#ffffff')
+  const fondo = cancelada ? '#f4c7c3' : color ?? (enviada ? '#e3e3e3' : conError ? '#fff2cc' : '#ffffff')
 
   return (
     <>
@@ -365,7 +370,7 @@ const FilaGrilla = memo(function FilaGrilla({ f, i, separador, color, c1, c2, fi
                     ? <Link href={`/servicios/trailers/${f.odoo_task_id}`} className="font-medium text-[#174ea6] hover:underline">{texto}</Link>
                     : <span className="font-medium">{texto}</span>
                 ) : <span className={cn('truncate', !c.centrado && 'flex-1')}>{texto}</span>}
-                {c.lista && puedeEditar && !estaBloqueada(f) && (
+                {c.lista && puedeEditar && c.id !== 'codigo' && puedeCambiar(f, c.id as Campo) && (
                   <span data-flecha className="ml-auto shrink-0 cursor-pointer py-1 text-black/35 hover:text-black"><ChevronDown className="size-3" /></span>
                 )}
               </div>

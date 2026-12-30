@@ -34,6 +34,8 @@ export const COLUMNAS: Columna[] = [
   { id: 'observacion', titulo: 'OBSERVACION', ancho: 320 },
 ]
 
+export const nombreDeCampo = (id: ColumnaId) => COLUMNAS.find((c) => c.id === id)!.titulo
+
 export const ANCHO_NUMERO = 44
 /** Quedan a la vista al desplazarse a la derecha: cotización, fecha y placa. */
 export const FIJAS = 3

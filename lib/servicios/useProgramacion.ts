@@ -7,12 +7,16 @@ import { createClient } from '@/lib/supabase/client'
 import { fetchAllRows } from '@/lib/supabase/fetchAll'
 import { faltaSql } from './marcas'
 import {
-  CAMPOS_LIBRES, estaBloqueada, limpiarValor, MAX_CAMBIOS,
-  type Camion, type Campo, type FilaProgramacion,
+  CAMPOS_LIBRES, estaBloqueada, limpiarValor, MAX_CAMBIOS, OBLIGATORIOS, seCambiaEnOdoo,
+  type Camion, type Campo, type CampoOdoo, type DatosOdoo, type FilaProgramacion,
 } from './programacion'
 import type { Catalogos } from './programacionOdoo'
+import type { ResultadoCambio, Sincronizada } from './programacionSync'
 
 export interface Cambio { id: number; campos: Partial<Record<Campo, string | null>> }
+
+/** Cambio de un servicio que ya está en Odoo: se confirma antes de aplicarlo. */
+export interface CambioOdoo { fila: FilaProgramacion; campos: Partial<DatosOdoo> }
 
 const RUTA = '/api/servicios/programacion'
 
@@ -26,6 +30,7 @@ async function pedir<T>(url: string, body?: unknown): Promise<T> {
 }
 export const accion = <T = { ok: true }>(body: Record<string, unknown>) => pedir<T>(RUTA, body)
 export const pedirEnvio = <T>(body: Record<string, unknown>) => pedir<T>(`${RUTA}/enviar`, body)
+export const cambiarEnOdoo = (id: number, campos: Partial<DatosOdoo>) => pedir<ResultadoCambio>(`${RUTA}/odoo`, { id, campos })
 export const mensajeDe = (e: unknown) => (e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e))
 
 /** Null = todavía no existe la tabla (falta correr su migración). */
@@ -54,12 +59,22 @@ export function useCatalogos() {
 export const useCamiones = () => useSWR('programacion-camiones', () => traerTabla<Camion>('programacion_camiones', 'placa'), { revalidateOnFocus: false })
 export const useColores = () => useSWR('programacion-colores', () => traerTabla<{ cliente: string; color: string }>('programacion_colores', 'cliente'), { revalidateOnFocus: false })
 
+/** Trae cada minuto lo que alguien haya cambiado en Odoo, sin frenar la pantalla. */
+export function useSincronizarOdoo(desde: string, hasta: string, activo: boolean, onCambios: (cambios: Sincronizada[]) => void) {
+  const { error, isValidating, mutate } = useSWR(activo ? ['programacion-odoo', desde, hasta] : null, async () => {
+    const { cambios } = await pedir<{ cambios: Sincronizada[] }>(`${RUTA}/odoo`, { desde, hasta })
+    if (cambios.length) onCambios(cambios)
+    return new Date()
+  }, { refreshInterval: 60_000, dedupingInterval: 15_000, revalidateOnFocus: true, shouldRetryOnError: false })
+  return { sincronizando: isValidating, fallo: error ? mensajeDe(error) : null, sincronizar: useCallback(() => mutate(), [mutate]) }
+}
+
 /**
  * Filas de la semana con guardado automático. Lo escrito se ve al instante y
  * se guarda en orden; mientras tanto, lo que llega del servidor (cambios de
  * otras personas) no lo pisa.
  */
-export function useProgramacion(desde: string, hasta: string, camiones: Camion[] | undefined) {
+export function useProgramacion(desde: string, hasta: string, camiones: Camion[] | undefined, onOdoo: (cambios: CambioOdoo[]) => void) {
   const { data, error, isLoading, mutate } = useSWR(['programacion', desde, hasta] as const, traerFilas, {
     refreshInterval: 20_000, revalidateOnFocus: true, keepPreviousData: false,
   })
@@ -103,7 +118,9 @@ export function useProgramacion(desde: string, hasta: string, camiones: Camion[]
     const porId = new Map(actuales.current.map((f) => [f.id, f]))
     const cambios: Cambio[] = []
     const antes: Cambio[] = []
+    const paraOdoo: CambioOdoo[] = []
     let bloqueadas = 0
+    let vacios = 0
     for (const { id, campos } of pedidos) {
       const f = porId.get(id)
       if (!f) continue
@@ -116,7 +133,11 @@ export function useProgramacion(desde: string, hasta: string, camiones: Camion[]
       }
       if (estaBloqueada(f)) {
         const fijos = Object.keys(limpios).filter((c) => !CAMPOS_LIBRES.has(c as Campo)) as Campo[]
-        if (fijos.length) bloqueadas++
+        if (fijos.length && seCambiaEnOdoo(f)) {
+          const validos = fijos.filter((c) => limpios[c] !== null || !OBLIGATORIOS.some(([o]) => o === c))
+          vacios += fijos.length - validos.length
+          if (validos.length) paraOdoo.push({ fila: f, campos: Object.fromEntries(validos.map((c) => [c as CampoOdoo, limpios[c]])) })
+        } else if (fijos.length) bloqueadas++
         fijos.forEach((c) => delete limpios[c])
       }
       const claves = Object.keys(limpios) as Campo[]
@@ -124,11 +145,13 @@ export function useProgramacion(desde: string, hasta: string, camiones: Camion[]
       cambios.push({ id, campos: limpios })
       antes.push({ id, campos: Object.fromEntries(claves.map((c) => [c, f[c]])) })
     }
-    if (bloqueadas) toast.info('Ese dato ya está en Odoo: cámbialo desde Trailers. Aquí puedes seguir editando sub cliente, zona, devolución y observación.')
+    if (bloqueadas) toast.info('Ese servicio está cancelado o a medio enviar: por ahora solo se pueden editar sub cliente, zona, devolución y observación.')
+    if (vacios) toast.info('En un servicio ya enviado ese dato no puede quedar vacío: cámbialo por otro.')
+    if (paraOdoo.length) onOdoo(paraOdoo)
     if (!cambios.length) return
     historial.current = [...historial.current.slice(-49), antes]
     guardar(cambios)
-  }, [camiones, guardar])
+  }, [camiones, guardar, onOdoo])
 
   const deshacer = useCallback(() => {
     const ultimo = historial.current.pop()

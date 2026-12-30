@@ -1,22 +1,24 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { CalendarPlus, CalendarRange, Check, ChevronLeft, ChevronRight, CopyPlus, FileSpreadsheet, Loader2, MoreHorizontal, Palette, Plus, RefreshCw, Search, Send, Trash2, Truck } from 'lucide-react'
+import { CalendarClock, CalendarPlus, CalendarRange, Check, ChevronLeft, ChevronRight, CopyPlus, FileSpreadsheet, Loader2, MoreHorizontal, Palette, Plus, RefreshCw, Search, Send, Trash2, Truck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/confirm'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { PageHeader } from '@/components/ui/page-header'
+import { ActualizarDialog, MoverDialog } from '@/components/programacion/ActualizarDialog'
+import { nombreDeCampo } from '@/components/programacion/columnas'
 import { CamionesDialog, ColoresDialog, ImportarDialog } from '@/components/programacion/AjustesDialogs'
 import { EnviarDialog } from '@/components/programacion/EnviarDialog'
 import { Grilla, type PosicionMenu } from '@/components/programacion/Grilla'
 import { fechaUTC, hoyLima, sumarDias } from '@/lib/fechas'
 import {
-  CAMPOS, CAMPOS_LIBRES, diasDeSemana, estaBloqueada, lunesDe, NO_LABORABLE, normalizar, situacion, TAMANIOS, TIPOS_CARGA, TIPOS_SERVICIO,
+  CAMPOS, CAMPOS_LIBRES, diasDeSemana, estaBloqueada, lunesDe, seCambiaEnOdoo, NO_LABORABLE, normalizar, situacion, TAMANIOS, TIPOS_CARGA, TIPOS_SERVICIO,
   type Campo, type FilaProgramacion, type Situacion,
 } from '@/lib/servicios/programacion'
-import { accion, mensajeDe, useCamiones, useCatalogos, useColores, useProgramacion } from '@/lib/servicios/useProgramacion'
+import { accion, mensajeDe, useCamiones, useCatalogos, useColores, useProgramacion, useSincronizarOdoo, type CambioOdoo } from '@/lib/servicios/useProgramacion'
 import { usePuedeEditarServicios } from '@/lib/servicios/usePuedeEditar'
 import { cn } from '@/lib/utils'
 
@@ -27,6 +29,7 @@ const VISTAS: { id: string; label: string; ver: (t: Situacion['tipo'], f: FilaPr
   { id: 'listas', label: 'Listas para enviar', ver: (t) => t === 'lista' },
   { id: 'por_completar', label: 'Con datos por completar', ver: (t, f) => t === 'incompleta' || f.envio_estado === 'error' },
   { id: 'enviadas', label: 'Ya enviadas', ver: (t) => t === 'enviada' },
+  { id: 'canceladas', label: 'Canceladas en Odoo', ver: (t) => t === 'cancelada' },
 ]
 
 const CLAVE_COLORES = 'programacion-colores'
@@ -46,6 +49,8 @@ export function ProgramacionSection() {
   const [ventana, setVentana] = useState<'camiones' | 'colores' | 'importar' | null>(null)
   const [paraEnviar, setParaEnviar] = useState<{ filas: FilaProgramacion[]; incompletas: number } | null>(null)
   const [ocupado, setOcupado] = useState(false)
+  const [paraCambiar, setParaCambiar] = useState<CambioOdoo[] | null>(null)
+  const [paraMover, setParaMover] = useState<FilaProgramacion | null>(null)
 
   useEffect(() => {
     try { setVerColores(localStorage.getItem(CLAVE_COLORES) === '1') } catch { /* sin almacenamiento: quedan apagados */ }
@@ -60,7 +65,14 @@ export function ProgramacionSection() {
   const { data: colores, mutate: refrescarColores } = useColores()
   const { catalogos, fallo: falloCatalogos, actualizar } = useCatalogos()
   const dias = useMemo(() => diasDeSemana(lunes), [lunes])
-  const { filas, cargando, faltaSql, error, guardando, editar, deshacer, refrescar, esperar } = useProgramacion(dias[0], dias[6], camiones)
+  const { filas, cargando, faltaSql, error, guardando, editar, deshacer, refrescar, esperar } = useProgramacion(dias[0], dias[6], camiones, setParaCambiar)
+  const { sincronizando, fallo: falloOdoo, sincronizar } = useSincronizarOdoo(dias[0], dias[6], !cargando && !faltaSql && !error, (cambios) => {
+    refrescar()
+    const lineas = cambios.slice(0, 4).map((c) => `${c.codigo}: ${c.cancelada ? 'cancelado' : c.campos.map((x) => nombreDeCampo(x).toLowerCase()).join(', ')}`)
+    toast.info(cambios.length === 1 ? 'Un servicio cambió en Odoo' : `${cambios.length} servicios cambiaron en Odoo`, {
+      description: <span className="whitespace-pre-line">{[...lineas, ...(cambios.length > 4 ? [`y ${cambios.length - 4} más`] : [])].join('\n')}</span>, duration: 12_000,
+    })
+  })
 
   const mapaColores = useMemo(() => (verColores ? new Map((colores ?? []).map((c) => [c.cliente, c.color])) : null), [verColores, colores])
 
@@ -141,6 +153,17 @@ export function ProgramacionSection() {
     if (ok) hacer(() => accion({ accion: 'eliminar', id: f.id }))
   }
 
+  const mover = (f: FilaProgramacion, fecha: string) => {
+    setParaMover(null)
+    if (fecha === f.fecha) return
+    if (seCambiaEnOdoo(f)) setParaCambiar([{ fila: f, campos: { fecha } }])
+    else hacer(async () => {
+      await esperar()
+      await accion({ accion: 'mover', id: f.id, fecha })
+      toast.success(`${f.placa ?? 'La fila'} pasó al ${dia(fecha, { weekday: 'long', day: 'numeric', month: 'long' })}`)
+    })
+  }
+
   const abrirEnvio = async () => {
     setOcupado(true)
     await esperar()
@@ -156,6 +179,13 @@ export function ProgramacionSection() {
         description={cargando ? 'Cargando…' : `${cuenta('enviada')} en Odoo · ${listas} por enviar · ${cuenta('incompleta')} por completar · ${cuenta('vacia')} libres`}
         actions={puedeEditar && !faltaSql && (
           <>
+            <Button
+              variant="ghost" size="sm" className={cn('h-8 gap-1 px-2 text-xs font-normal', falloOdoo ? 'text-destructive-ink' : 'text-muted-foreground')}
+              onClick={() => sincronizar()} disabled={sincronizando}
+              title={falloOdoo ?? 'Lo que se cambia en Odoo aparece aquí solo, cada minuto. Clic para traerlo ahora.'}
+            >
+              <RefreshCw className={cn('size-3.5', sincronizando && 'animate-spin')} />{falloOdoo ? 'Sin conexión con Odoo' : 'Al día con Odoo'}
+            </Button>
             <span className="mr-1 flex items-center gap-1 text-xs text-muted-foreground" aria-live="polite">
               {guardando ? <><Loader2 className="size-3.5 animate-spin" />Guardando…</> : <><Check className="size-3.5" />Guardado</>}
             </span>
@@ -288,12 +318,15 @@ export function ProgramacionSection() {
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => agregar(menu.fila, copiaDe(menu.fila))}><CopyPlus />Duplicar con sus datos</DropdownMenuItem>
             <DropdownMenuItem onClick={() => agregar(menu.fila, {})}><Plus />Fila vacía debajo</DropdownMenuItem>
+            <DropdownMenuItem disabled={estaBloqueada(menu.fila) && !seCambiaEnOdoo(menu.fila)} onClick={() => setParaMover(menu.fila)}><CalendarClock />Cambiar de día…</DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem className="text-destructive" disabled={estaBloqueada(menu.fila)} onClick={() => eliminar(menu.fila)}><Trash2 />Eliminar fila</DropdownMenuItem>
+            <DropdownMenuItem className="text-destructive" disabled={estaBloqueada(menu.fila) && !menu.fila.odoo_cancelado} onClick={() => eliminar(menu.fila)}><Trash2 />Eliminar fila</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       )}
       {paraEnviar && <EnviarDialog {...paraEnviar} onClose={() => setParaEnviar(null)} onEnviada={refrescar} />}
+      {paraMover && <MoverDialog fila={paraMover} onMover={(fecha) => mover(paraMover, fecha)} onClose={() => setParaMover(null)} />}
+      {paraCambiar && <ActualizarDialog cambios={paraCambiar} onClose={() => { setParaCambiar(null); refrescar() }} />}
       {ventana === 'camiones' && <CamionesDialog camiones={camiones ?? []} conductores={catalogos?.conductores ?? []} refrescar={() => refrescarCamiones()} onClose={() => setVentana(null)} />}
       {ventana === 'colores' && <ColoresDialog colores={colores ?? []} clientes={opciones.cliente ?? []} puedeEditar={puedeEditar} refrescar={() => refrescarColores()} onClose={() => setVentana(null)} />}
       {ventana === 'importar' && <ImportarDialog desdeInicial={lunes} onListo={refrescar} onClose={() => setVentana(null)} />}

@@ -13,6 +13,10 @@ export const CAMPOS = [
 export type Campo = (typeof CAMPOS)[number]
 export type Valores = Record<Campo, string | null>
 
+/** Lo que se mantiene igual en PayBox y en Odoo. */
+export type CampoOdoo = Exclude<Campo, 'sub_cliente' | 'zona' | 'detalle_devolucion' | 'observacion'> | 'fecha'
+export type DatosOdoo = Record<CampoOdoo, string | null>
+
 export type EnvioEstado = 'pendiente' | 'enviando' | 'enviado' | 'error'
 export interface FilaProgramacion extends Valores {
   id: number
@@ -24,6 +28,10 @@ export interface FilaProgramacion extends Valores {
   envio_estado: EnvioEstado
   envio_error: string | null
   envio_inicio: string | null
+  /** La orden fue cancelada o eliminada en Odoo */
+  odoo_cancelado: boolean
+  /** Lo último que se leyó de Odoo: sirve para saber qué cambió allá */
+  odoo_datos: Partial<DatosOdoo> | null
   updated_at: string
 }
 export interface Camion { placa: string; conductor: string | null }
@@ -78,7 +86,7 @@ export const diasDeSemana = (lunes: string) => Array.from({ length: 7 }, (_, i) 
 
 // ─── Qué falta ───────────────────────────────────────────────────────────────
 
-const OBLIGATORIOS: [Campo, string][] = [
+export const OBLIGATORIOS: [Campo, string][] = [
   ['placa', 'PLACA'], ['cliente', 'CLIENTE'], ['tipo_servicio', 'TIPO DE SERVICIO'], ['tipo_carga', 'TIPO DE CARGA'],
   ['tamanio', 'TAMAÑO'], ['almacen_retiro', 'ALMACEN DE RETIRO'], ['destino', 'DESTINO'], ['conductor', 'CONDUCTOR'],
 ]
@@ -86,7 +94,7 @@ const OBLIGATORIOS: [Campo, string][] = [
 const DE_OPERACION: Campo[] = ['cliente', 'tipo_servicio', 'tipo_carga', 'tamanio', 'almacen_retiro', 'destino']
 
 export type Situacion =
-  | { tipo: 'vacia' | 'no_laborable' | 'enviada' | 'enviando' | 'lista' }
+  | { tipo: 'vacia' | 'no_laborable' | 'enviada' | 'cancelada' | 'enviando' | 'lista' }
   /** `campos`: celdas por corregir */
   | { tipo: 'incompleta'; campos: Campo[]; mensaje: string }
 
@@ -94,12 +102,19 @@ export function envioCortado(f: Pick<FilaProgramacion, 'envio_estado' | 'envio_i
   return f.envio_estado === 'enviando' && (!f.envio_inicio || ahora - new Date(f.envio_inicio).getTime() > ENVIO_CORTADO_MS)
 }
 
-/** Ya existe en Odoo (o está yéndose): solo se tocan las notas de la oficina. */
+/** Ya existe en Odoo (o está yéndose): no se edita directo en la base. */
 export const estaBloqueada = (f: Pick<FilaProgramacion, 'codigo' | 'odoo_order_id' | 'envio_estado'>) =>
   !!f.codigo || !!f.odoo_order_id || f.envio_estado === 'enviado' || f.envio_estado === 'enviando'
 
+/** Ya enviada y vigente: sus datos se cambian aquí y en Odoo a la vez. */
+export const seCambiaEnOdoo = (f: Pick<FilaProgramacion, 'envio_estado' | 'odoo_cancelado'>) =>
+  f.envio_estado === 'enviado' && !f.odoo_cancelado
+
+export const puedeCambiar = (f: FilaProgramacion, campo: Campo) =>
+  CAMPOS_LIBRES.has(campo) || !estaBloqueada(f) || seCambiaEnOdoo(f)
+
 export function situacion(f: FilaProgramacion, ahora = Date.now()): Situacion {
-  if (f.envio_estado === 'enviado') return { tipo: 'enviada' }
+  if (f.envio_estado === 'enviado') return { tipo: f.odoo_cancelado ? 'cancelada' : 'enviada' }
   if (f.envio_estado === 'enviando' && !envioCortado(f, ahora)) return { tipo: 'enviando' }
   if (normalizar(f.cliente) === NO_LABORABLE) return { tipo: 'no_laborable' }
   if (DE_OPERACION.every((c) => !f[c])) return { tipo: 'vacia' }
@@ -149,6 +164,46 @@ export function clasificar(f: Pick<Valores, 'tipo_servicio' | 'tipo_carga' | 'ta
     return listo(tipoServicio === 'Importación' ? 'importacion' : 'exportacion')
   }
   return { error: `Combinación no válida: ${tipoServicio} + ${modalidad} + ${tipoCarga}`, campos: ['tipo_servicio', 'tipo_carga', 'tamanio'] }
+}
+
+// ─── Comparar con Odoo ───────────────────────────────────────────────────────
+
+const claveDe = (mapa: Record<string, string>, valor: string | undefined) => Object.keys(mapa).find((k) => mapa[k] === valor) ?? null
+/** Nombre de Odoo → cómo se escribe en la hoja. Null = no se reconoce. */
+export const servicioDeHoja = (odoo: string | undefined) => claveDe(MAP_SERVICIO, odoo)
+export const tamanioDeHoja = (odoo: string | undefined) => claveDe(MAP_MODALIDAD, odoo)
+export const cargaDeHoja = (odoo: string | undefined) => claveDe(MAP_CARGA, odoo)
+export const SERVICIO_DE_FLUJO: Record<Flujo, string> = {
+  importacion: 'IMPORTACION', isotanque_lleno: 'IMPORTACION', exportacion: 'EXPORTACION', isotanque_vacio: 'EXPORTACION',
+  traslado: 'TRASLADO', despacho: 'DESPACHO',
+}
+
+/** Mismo dato aunque cambie una tilde, un espacio o una mayúscula. */
+export function mismoValor(campo: CampoOdoo, a: string | null, b: string | null): boolean {
+  const clave = (v: string | null) => {
+    if (campo === 'placa' || campo === 'placa_carreta') return normalizarPlaca(v)
+    if (campo === 'tipo_servicio') return MAP_SERVICIO[normalizar(v)] ?? normalizar(v)
+    return normalizar(v)
+  }
+  return clave(a) === clave(b)
+}
+
+/** Decimal de Odoo → "8:30". Odoo guarda 0 cuando no hay hora. */
+export function horaDeDecimal(h: unknown): string | null {
+  if (typeof h !== 'number' || h <= 0 || h >= 24) return null
+  const min = Math.round(h * 60)
+  return `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')}`
+}
+
+/**
+ * Qué se cambió en Odoo desde la última lectura. La primera vez no se sabe:
+ * ahí manda Odoo, pero un dato vacío allá no borra el de la fila («RETIRO» en
+ * la hora, por ejemplo, nunca llega a Odoo).
+ */
+export function cambiosDeOdoo(f: FilaProgramacion, odoo: Partial<DatosOdoo>): Partial<DatosOdoo> {
+  const previo = f.odoo_datos ?? {}
+  return Object.fromEntries((Object.entries(odoo) as [CampoOdoo, string | null][]).filter(([c, v]) =>
+    !mismoValor(c, v, f[c]) && (c in previo ? !mismoValor(c, v, previo[c] ?? null) : v !== null)))
 }
 
 // ─── Zona del destino ────────────────────────────────────────────────────────

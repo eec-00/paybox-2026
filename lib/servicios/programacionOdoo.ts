@@ -21,7 +21,7 @@ import { TABLA } from './programacionServidor'
 const PRODUCTO = 'Servicio de transporte'
 const CACHE_MS = 10 * 60_000
 
-type Ref = [number, string] | false
+export type Ref = [number, string] | false
 
 /** Recuerda el resultado unos minutos y comparte la carga entre pedidos simultáneos. */
 function conCache<T>(cargar: () => Promise<T>) {
@@ -38,7 +38,7 @@ function conCache<T>(cargar: () => Promise<T>) {
 // ─── Listas de Odoo ──────────────────────────────────────────────────────────
 
 interface Almacen { id: number; nombre: string; zona: string | null }
-interface Listas {
+export interface Listas {
   clientes: string[]
   almacenes: Almacen[]
   conductores: { id: number; name: string }[]
@@ -47,7 +47,7 @@ interface Listas {
   relacionAgencia: string | null
 }
 
-const cargarListas = conCache<Listas>(async () => {
+export const cargarListas = conCache<Listas>(async () => {
   const uid = await odooAuth()
   const conArchivados = { context: { active_test: false } }
   const [clientes, almacenes, conductores, vehiculos, meta] = await Promise.all([
@@ -102,9 +102,9 @@ export async function catalogos(forzar: boolean): Promise<Catalogos> {
 
 // ─── Variantes del producto ──────────────────────────────────────────────────
 
-type Variante = { id: number; atributos: Record<string, string> }
+export type Variante = { id: number; atributos: Record<string, string> }
 
-const cargarVariantes = conCache<Variante[]>(async () => {
+export const cargarVariantes = conCache<Variante[]>(async () => {
   const uid = await odooAuth()
   const [producto] = await odooCall<{ id: number }[]>(uid, 'product.template', 'search_read', [[['name', '=', PRODUCTO]]], { fields: ['id'], limit: 1 })
   if (!producto) throw new Error(`No se encontró el producto «${PRODUCTO}» en Odoo`)
@@ -137,13 +137,22 @@ interface Resuelta {
   avisos: string[]
 }
 
-async function clientesPorNombre(uid: number, filas: FilaProgramacion[], listas: Listas): Promise<Map<string, number>> {
+export async function clientesPorNombre(uid: number, filas: Pick<FilaProgramacion, 'cliente'>[], listas: Listas): Promise<Map<string, number>> {
   const buscados = new Set(filas.map((f) => f.cliente).filter((c): c is string => !!c))
   // En Odoo hay nombres con espacios al final: se buscan tal como están allá
   const nombres = [...buscados, ...listas.clientes.filter((c) => c !== c.trim() && buscados.has(c.trim()))]
   const clientes = await odooCall<{ id: number; name: string }[]>(uid, 'res.partner', 'search_read', [[['name', 'in', nombres]]], { fields: ['name'], order: 'id desc' })
   return new Map(clientes.map((c) => [c.name.trim(), c.id]))
 }
+
+export const almacenDe = (l: Listas, nombre: string | null) => l.almacenes.find((a) => a.nombre.trim() === nombre)
+export const vehiculoDe = (l: Listas, placa: string | null) => l.vehiculos.find((v) => normalizarPlaca(v.license_plate || '') === normalizarPlaca(placa))
+export const conductorDe = (l: Listas, nombre: string | null) => l.conductores.find((e) => normalizar(e.name) === normalizar(nombre))
+export const varianteDe = (variantes: Variante[], c: Clasificacion, zona: string) => variantes.find(({ atributos: a }) =>
+  a['Tipo de Servicio'] === c.tipoServicio && a['Modalidad de Carga'] === c.modalidad && a['Tipo de Carga'] === c.tipoCarga && a['Zona'] === zona)
+
+export const buscarAgencia = async (uid: number, relacion: string | null, nombre: string): Promise<number | null> =>
+  (relacion ? await odooCall<[number, string][]>(uid, relacion, 'name_search', [nombre], { limit: 1 }) : [])[0]?.[0] ?? null
 
 /** Traduce la fila a ids de Odoo, o dice qué corregir. No escribe nada. */
 function resolver(f: FilaProgramacion, l: Listas, variantes: Variante[], clientes: Map<string, number>): Resuelta | string {
@@ -153,25 +162,22 @@ function resolver(f: FilaProgramacion, l: Listas, variantes: Variante[], cliente
   const c = clasificar(f)
   if ('error' in c) return c.error
 
-  const almacen = (nombre: string | null) => l.almacenes.find((a) => a.nombre.trim() === nombre)
-  const vehiculo = (placa: string | null) => l.vehiculos.find((v) => normalizarPlaca(v.license_plate || '') === normalizarPlaca(placa))
   const partnerId = clientes.get(f.cliente!)
   if (!partnerId) return `El cliente «${f.cliente}» no existe en Odoo. Elígelo de la lista`
-  const camion = vehiculo(f.placa)
+  const camion = vehiculoDe(l, f.placa)
   if (!camion) return `La placa ${f.placa} no existe en Odoo`
-  const conductor = l.conductores.find((e) => normalizar(e.name) === normalizar(f.conductor))
+  const conductor = conductorDe(l, f.conductor)
   if (!conductor) return `El conductor «${f.conductor}» no existe en Odoo. Elígelo de la lista`
-  const retiro = almacen(f.almacen_retiro)
+  const retiro = almacenDe(l, f.almacen_retiro)
   if (!retiro) return `El almacén de retiro «${f.almacen_retiro}» no existe en Odoo. Elígelo de la lista`
-  const destino = almacen(f.destino)
+  const destino = almacenDe(l, f.destino)
   if (!destino) return `El destino «${f.destino}» no existe en Odoo. Elígelo de la lista`
   if (!destino.zona) return `El destino «${f.destino}» no tiene distrito en Odoo, y sin eso no se sabe la zona`
-  const variante = variantes.find(({ atributos: a }) =>
-    a['Tipo de Servicio'] === c.tipoServicio && a['Modalidad de Carga'] === c.modalidad && a['Tipo de Carga'] === c.tipoCarga && a['Zona'] === destino.zona)
+  const variante = varianteDe(variantes, c, destino.zona)
   if (!variante) return `Odoo no tiene el producto ${c.tipoServicio} | ${c.modalidad} | ${c.tipoCarga} | ${destino.zona}`
 
   const avisos: string[] = []
-  const carreta = f.placa_carreta ? vehiculo(f.placa_carreta) : undefined
+  const carreta = f.placa_carreta ? vehiculoDe(l, f.placa_carreta) : undefined
   if (f.placa_carreta && !carreta) avisos.push(`La carreta ${f.placa_carreta} no existe en Odoo: irá sin carreta`)
   return {
     clasificacion: c, partnerId, varianteId: variante.id, vehiculoId: camion.id, carretaId: carreta?.id ?? null,
@@ -377,10 +383,8 @@ async function completarTarea(
   const hora = horaDecimal(f.hora_cita)
   if (hora !== null) valores.x_studio_hora_de_cita = hora
   if (f.agencia) {
-    const [agencia] = relacionAgencia
-      ? await odooCall<[number, string][]>(uid, relacionAgencia, 'name_search', [f.agencia], { limit: 1 })
-      : []
-    if (agencia) valores.x_studio_agencia = agencia[0]
+    const agencia = await buscarAgencia(uid, relacionAgencia, f.agencia)
+    if (agencia) valores.x_studio_agencia = agencia
     else avisos.push(`La agencia «${f.agencia}» no existe en Odoo: fue sin agencia`)
   }
 

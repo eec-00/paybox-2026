@@ -7,6 +7,10 @@ import { puedeEditarServicios, puedeVerServicios, SIN_PERMISO_EDITAR } from './p
 export const TABLA = 'programacion_servicios'
 export const FALTA_SQL = 'Falta actualizar la base de datos (migración de Programación semanal)'
 
+const FECHA = /^\d{4}-\d{2}-\d{2}$/
+export const esFecha = (x: unknown): x is string => typeof x === 'string' && FECHA.test(x) && !Number.isNaN(Date.parse(x))
+export const esId = (x: unknown): x is number => Number.isInteger(x) && (x as number) > 0
+
 export const error400 = (error: string) => NextResponse.json({ error }, { status: 400 })
 
 export function error500(donde: string, e: unknown) {

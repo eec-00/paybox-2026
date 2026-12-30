@@ -10,6 +10,8 @@ export interface DbFalsa {
   tablas: Record<string, Fila[]>
   /** Tablas cuya próxima escritura falla */
   fallar: Set<string>
+  /** Funciones llamadas, con sus argumentos */
+  rpcs?: Fila[]
 }
 
 export function crearDb(over: Partial<DbFalsa> = {}): DbFalsa {
@@ -42,6 +44,8 @@ class Consulta implements PromiseLike<Respuesta> {
   delete() { this.op = 'delete'; return this }
   eq(k: string, v: unknown) { this.filtros.push(f => f[k] === v); return this }
   in(k: string, vs: unknown[]) { this.filtros.push(f => vs.includes(f[k])); return this }
+  gte(k: string, v: string) { this.filtros.push(f => String(f[k]) >= v); return this }
+  lte(k: string, v: string) { this.filtros.push(f => String(f[k]) <= v); return this }
   /** Solo cubre `.is(columna, null)` */
   is(k: string) { this.filtros.push(f => f[k] === null || f[k] === undefined); return this }
   /** Solo cubre `.not(columna, 'is', null)` */
@@ -90,8 +94,10 @@ class Consulta implements PromiseLike<Respuesta> {
     }
 
     const filas = this.tope === null ? coinciden() : coinciden().slice(0, this.tope)
-    if (this.modo === 'lista') return { data: filas, error: null }
-    return { data: filas[0] ?? null, error: null }
+    // Copias, como la base real: cambiar la tabla después no altera lo ya leído
+    const copias = filas.map(f => ({ ...f }))
+    if (this.modo === 'lista') return { data: copias, error: null }
+    return { data: copias[0] ?? null, error: null }
   }
 
   then<A = Respuesta, B = never>(ok?: ((r: Respuesta) => A | PromiseLike<A>) | null, mal?: ((e: unknown) => B | PromiseLike<B>) | null) {
@@ -105,6 +111,10 @@ export function clienteFalso(db: DbFalsa) {
       getUser: async () => ({ data: { user: db.user }, error: null }),
     },
     from: (tabla: string) => new Consulta(db, tabla),
+    rpc: async (nombre: string, args: Fila) => {
+      db.rpcs?.push({ nombre, ...args })
+      return { data: null, error: null }
+    },
     storage: {
       from: (bucket: string) => ({
         createSignedUrl: async (ruta: string, segundos: number) =>

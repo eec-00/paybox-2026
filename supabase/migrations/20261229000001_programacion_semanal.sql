@@ -50,6 +50,18 @@ CREATE TABLE IF NOT EXISTS public.programacion_servicios (
   updated_by         UUID REFERENCES auth.users(id) ON DELETE SET NULL
 );
 
+-- Para mantener la fila igual que en Odoo. Van aparte por si la tabla ya existía.
+ALTER TABLE public.programacion_servicios
+  -- La orden fue cancelada o eliminada en Odoo
+  ADD COLUMN IF NOT EXISTS odoo_cancelado BOOLEAN NOT NULL DEFAULT false,
+  -- Lo último que se leyó de Odoo: comparando con esto se sabe qué cambió allá
+  ADD COLUMN IF NOT EXISTS odoo_datos JSONB;
+
+CREATE INDEX IF NOT EXISTS programacion_servicios_tarea_idx
+  ON public.programacion_servicios (odoo_task_id) WHERE odoo_task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS programacion_servicios_codigo_idx
+  ON public.programacion_servicios (codigo) WHERE codigo IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS programacion_servicios_fecha_idx
   ON public.programacion_servicios (fecha, orden, id);
 

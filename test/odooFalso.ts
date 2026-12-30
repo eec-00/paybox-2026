@@ -19,15 +19,16 @@ export function crearOdoo() {
         { id: 2, name: 'E & M S.R.L ', display_name: 'E & M S.R.L ', is_company: true },
         { id: 10, name: 'DPW', display_name: 'DPW Callao', type: 'delivery', l10n_pe_district: [1, 'Callao'] },
         { id: 11, name: 'Lurín', display_name: 'QUIMTIA S.A., Lurín', type: 'delivery', l10n_pe_district: [2, 'LURIN'] },
+        { id: 13, name: 'Ate', display_name: 'E & M, Ate', type: 'delivery', l10n_pe_district: [3, 'Ate'] },
         { id: 12, name: 'Sin distrito', display_name: 'Sin distrito', type: 'delivery', l10n_pe_district: false },
       ],
-      'hr.employee': [{ id: 5, name: 'Raul Pacheco Salas' }],
+      'hr.employee': [{ id: 5, name: 'Raul Pacheco Salas' }, { id: 6, name: 'Willy Villegas Ruiz' }],
       'fleet.vehicle': [{ id: 7, license_plate: 'AEV-931', category_id: [1, 'Tractos'] }, { id: 8, license_plate: 'A2P999', category_id: [2, 'Carretas'] }],
       'x_agencia': [{ id: 3, name: 'BEAGLE', display_name: 'BEAGLE' }],
       'product.template': [{ id: 50, name: 'Servicio de transporte' }],
       'product.product': variantes,
       'product.template.attribute.value': valores,
-      'sale.order': [], 'project.task': [],
+      'sale.order': [], 'sale.order.line': [], 'project.task': [],
     } as Record<string, Reg[]>,
     llamadas: [] as string[],
     /** "modelo.metodo" → cuántas veces falla (después de `haceIgual`, si está, la escritura sí ocurrió) */
@@ -49,30 +50,47 @@ export function crearOdoo() {
   const cumple = (r: Reg, [campo, op, valor]: [string, string, unknown]) => {
     const crudo = campo === 'sale_line_id.order_id' ? r.sale_order_id : r[campo]
     const v = Array.isArray(crudo) ? crudo[0] : crudo ?? false
-    return op === '=' ? v === valor : op === '!=' ? v !== valor : (valor as unknown[]).includes(v)
+    return op === '=' ? v === valor : op === '!=' ? v !== valor : op === '>=' ? String(v) >= String(valor) : op === '<=' ? !!v && String(v) <= String(valor) : (valor as unknown[]).includes(v)
+  }
+  /** Dominio de Odoo en notación prefija: sin operador, es «y» */
+  const cumpleDominio = (r: Reg, dominio: unknown[]) => {
+    const pendientes = [...dominio]
+    const termino = (): boolean => {
+      const t = pendientes.shift()
+      if (t === '|' || t === '&') { const a = termino(); const b = termino(); return t === '|' ? a || b : a && b }
+      return cumple(r, t as [string, string, unknown])
+    }
+    let ok = true
+    while (pendientes.length) ok = termino() && ok
+    return ok
   }
   const nombre = (modelo: string, id: unknown) => {
     const r = odoo.tablas[modelo].find((x) => x.id === id)
     return r ? [r.id, r.display_name ?? r.name ?? r.license_plate] : false
   }
 
+  // Se guardan como id, pero Odoo los devuelve como [id, nombre]
+  const RELACIONES: Record<string, string> = { partner_id: 'res.partner', product_id: 'product.product', order_id: 'sale.order', sale_line_id: 'sale.order.line', x_studio_agencia: 'x_agencia' }
+  const comoOdoo = (r: Reg): Reg => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, RELACIONES[k] && typeof v === 'number' ? nombre(RELACIONES[k], v) : v])) as Reg
+
   function ejecutar(modelo: string, metodo: string, args: unknown[], kwargs: Record<string, unknown>): unknown {
     const tabla = (odoo.tablas[modelo] ??= [])
     if (metodo === 'fields_get') return { x_studio_agencia: { type: 'many2one', relation: 'x_agencia' } }
     if (metodo === 'search_read') {
-      const filas = tabla.filter((r) => (args[0] as [string, string, unknown][]).every((c) => cumple(r, c)))
-      return filas.slice(0, (kwargs.limit as number) ?? undefined)
+      const filas = tabla.filter((r) => cumpleDominio(r, args[0] as unknown[]))
+      return filas.slice(0, (kwargs.limit as number) ?? undefined).map(comoOdoo)
     }
     if (metodo === 'name_search') return tabla.filter((r) => String(r.display_name).includes(String(args[0]))).map((r) => [r.id, r.display_name])
     if (metodo === 'read') return tabla.filter((r) => (args[0] as number[]).includes(r.id))
     if (metodo === 'create') {
       const nuevo: Reg = { id: ++id, state: 'draft', name: `S0${4000 + tabla.length}`, ...(args[0] as object) }
       tabla.push(nuevo)
+      for (const [, , linea] of (nuevo.order_line ?? []) as [number, number, object][]) odoo.tablas['sale.order.line'].push({ id: ++id, order_id: nuevo.id, qty_invoiced: 0, ...linea })
       return nuevo.id
     }
     if (metodo === 'write') {
       const [ids, vals] = args as [number[], Record<string, unknown>]
-      const M2O: Record<string, string> = { x_studio_placa: 'fleet.vehicle', x_studio_almacen_de_retiro: 'res.partner', x_studio_almacen_de_destino: 'res.partner', x_studio_conductor: 'hr.employee' }
+      const M2O: Record<string, string> = { x_studio_placa: 'fleet.vehicle', x_studio_almacen_de_retiro: 'res.partner', x_studio_almacen_de_destino: 'res.partner', x_studio_placa_carreta: 'fleet.vehicle', x_studio_conductor: 'hr.employee' }
       for (const r of tabla.filter((x) => ids.includes(x.id))) {
         for (const [k, v] of Object.entries(vals)) r[k] = M2O[k] ? nombre(M2O[k], v) : v
       }
@@ -81,7 +99,7 @@ export function crearOdoo() {
     if (metodo === 'action_confirm') {
       for (const o of tabla.filter((x) => (args[0] as number[]).includes(x.id))) {
         o.state = 'sale'
-        odoo.tablas['project.task'].push({ id: ++id, name: `${o.name} - Servicio`, sale_order_id: o.id, stage_id: [1, 'Programado'], parent_id: false, ...Object.fromEntries(FLUJOS.map((f) => [f, false])) })
+        odoo.tablas['project.task'].push({ id: ++id, name: `${o.name} - Servicio`, sale_order_id: o.id, sale_line_id: odoo.tablas['sale.order.line'].find((l) => l.order_id === o.id)?.id ?? false, stage_id: [1, 'Programado'], parent_id: false, ...Object.fromEntries(FLUJOS.map((f) => [f, false])) })
       }
       return true
     }

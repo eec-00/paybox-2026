@@ -3,9 +3,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { faltaSql } from '@/lib/servicios/marcas'
 import { MAX_CAMBIOS, type FilaProgramacion } from '@/lib/servicios/programacion'
 import { enviar, revisar } from '@/lib/servicios/programacionOdoo'
-import { error400, error500, exigirServicios, FALTA_SQL, TABLA } from '@/lib/servicios/programacionServidor'
-
-const esId = (x: unknown): x is number => Number.isInteger(x) && (x as number) > 0
+import { error400, error500, esId, exigirServicios, FALTA_SQL, TABLA } from '@/lib/servicios/programacionServidor'
 
 // { revisar: [ids] } comprueba contra Odoo sin crear nada.
 // { id } envía UNA fila: la pantalla las manda de a una, así cada pedido es

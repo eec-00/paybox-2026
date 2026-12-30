@@ -5,15 +5,13 @@ import {
   CAMPOS, CAMPOS_LIBRES, COLOR_VALIDO, estaBloqueada, limpiarValor, MAX_CAMBIOS, normalizarPlaca,
   type Campo, type FilaProgramacion,
 } from '@/lib/servicios/programacion'
-import { error400, error500, exigirServicios, FALTA_SQL, TABLA } from '@/lib/servicios/programacionServidor'
+import { acomodarDia, asegurarDia } from '@/lib/servicios/programacionSync'
+import { error400, error500, esFecha, esId, exigirServicios, FALTA_SQL, TABLA } from '@/lib/servicios/programacionServidor'
 
 type Admin = ReturnType<typeof createAdminClient>
 type ErrorDb = { code?: string; message: string } | null
 
-const FECHA = /^\d{4}-\d{2}-\d{2}$/
-const esFecha = (x: unknown): x is string => typeof x === 'string' && FECHA.test(x) && !Number.isNaN(Date.parse(x))
 const esCampo = (x: string): x is Campo => (CAMPOS as readonly string[]).includes(x)
-const esId = (x: unknown): x is number => Number.isInteger(x) && (x as number) > 0
 
 /** PGRST202 = no existe la función */
 function revisarError(error: ErrorDb) {
@@ -28,7 +26,7 @@ function limpiarCampos(campos: unknown): Partial<Record<Campo, string | null>> |
 }
 
 /** Guarda los cambios de una fila. Devuelve la fila, o null si ya no se puede tocar. */
-async function editarFila(admin: Admin, id: number, campos: Partial<Record<Campo, string | null>>, usuario: string) {
+async function editarFila(admin: Admin, id: number, campos: Partial<Record<Campo | 'fecha', string | null>>, usuario: string) {
   const soloNotas = Object.keys(campos).every((c) => CAMPOS_LIBRES.has(c as Campo))
   const base = { ...campos, updated_at: new Date().toISOString(), updated_by: usuario }
   const consulta = soloNotas
@@ -83,16 +81,29 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ fila: data })
       }
 
+      // Cambiar de día algo que todavía no se envió; lo enviado va por /odoo
+      case 'mover': {
+        if (!esId(body.id) || !esFecha(body.fecha)) return error400('Fila inválida')
+        const { data: antes, error } = await admin.from(TABLA).select('fecha').eq('id', body.id).maybeSingle()
+        revisarError(error)
+        if (antes?.fecha === body.fecha) return NextResponse.json({ ok: true })
+        await asegurarDia(admin, body.fecha, usuario)
+        const fila = antes && await editarFila(admin, body.id, { fecha: body.fecha }, usuario)
+        if (!fila) return NextResponse.json({ error: 'La fila ya se envió a Odoo o fue eliminada' }, { status: 409 })
+        await acomodarDia(admin, fila.placa, antes.fecha, body.fecha)
+        return NextResponse.json({ ok: true })
+      }
+
       case 'eliminar': {
         if (!esId(body.id)) return error400('Fila inválida')
         const { data: fila, error } = await admin.from(TABLA).select('*').eq('id', body.id).maybeSingle()
         revisarError(error)
         if (!fila) return NextResponse.json({ ok: true })
-        if (estaBloqueada(fila as FilaProgramacion)) return NextResponse.json({ error: 'Ya está en Odoo: no se puede eliminar desde aquí' }, { status: 409 })
+        if (estaBloqueada(fila as FilaProgramacion) && !fila.odoo_cancelado) return NextResponse.json({ error: 'Ya está en Odoo: no se puede eliminar desde aquí' }, { status: 409 })
         const { data: borrada, error: errorBorrar } = await admin.from(TABLA).delete()
-          .eq('id', body.id).in('envio_estado', ['pendiente', 'error']).is('odoo_order_id', null).select('id').maybeSingle()
+          .eq('id', body.id).eq('updated_at', fila.updated_at).select('id').maybeSingle()
         revisarError(errorBorrar)
-        if (!borrada) return NextResponse.json({ error: 'Alguien la está enviando a Odoo en este momento' }, { status: 409 })
+        if (!borrada) return NextResponse.json({ error: 'Alguien acaba de cambiar esta fila. Revísala y vuelve a intentarlo' }, { status: 409 })
         return NextResponse.json({ ok: true })
       }
 

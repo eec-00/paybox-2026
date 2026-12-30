@@ -10,6 +10,7 @@ import {
 } from '@/lib/servicios/programacion'
 import { escribirCopiado, leerPegado, leerRegOp } from '@/lib/servicios/programacionExcel'
 import type { ResultadoEnvio, Revision } from '@/lib/servicios/programacionOdoo'
+import type { ResultadoCambio, Sincronizada } from '@/lib/servicios/programacionSync'
 
 let db: DbFalsa
 let odoo: ReturnType<typeof crearOdoo>
@@ -23,7 +24,7 @@ vi.mock('@/lib/odoo', () => ({
 const fila = (over: Partial<FilaProgramacion> = {}): FilaProgramacion => ({
   ...(Object.fromEntries(CAMPOS.map((c) => [c, null])) as Record<(typeof CAMPOS)[number], null>),
   id: 1, fecha: '2026-12-30', orden: 1, codigo: null, odoo_order_id: null, odoo_task_id: null,
-  envio_estado: 'pendiente', envio_error: null, envio_inicio: null, updated_at: 'v1', ...over,
+  envio_estado: 'pendiente', envio_error: null, envio_inicio: null, odoo_cancelado: false, odoo_datos: null, updated_at: 'v1', ...over,
 })
 const completa = (over: Partial<FilaProgramacion> = {}) => fila({
   placa: 'AEV931', cliente: 'QUIMTIA S.A.', tipo_servicio: 'IMPORTACION', tipo_carga: 'IMO', tamanio: '40', hora_cita: '8:30',
@@ -102,7 +103,7 @@ describe('Excel y portapapeles', () => {
 })
 
 describe('rutas', () => {
-  let rutas: { editar: (b: unknown) => Promise<Response>; enviar: (b: unknown) => Promise<Response> }
+  let rutas: { editar: (b: unknown) => Promise<Response>; enviar: (b: unknown) => Promise<Response>; odoo: (b: unknown) => Promise<Response> }
   const T = 'programacion_servicios'
   const pedir = (b: unknown) => new Request('http://x', { method: 'POST', body: JSON.stringify(b) }) as never
   const enviar = async (id = 1, acepta_duplicado = false) => (await rutas.enviar({ id, acepta_duplicado })).json() as Promise<ResultadoEnvio & { codigo?: string; duplicado?: string }>
@@ -112,10 +113,10 @@ describe('rutas', () => {
 
   beforeEach(async () => {
     odoo = crearOdoo()
-    db = crearDb({ profile: { role: 'admin' }, tablas: { [T]: [completa() as never] } })
+    db = crearDb({ profile: { role: 'admin' }, rpcs: [], tablas: { [T]: [completa() as never] } })
     vi.resetModules() // las listas de Odoo quedan en memoria del módulo
-    const [a, b] = await Promise.all([import('@/app/api/servicios/programacion/route'), import('@/app/api/servicios/programacion/enviar/route')])
-    rutas = { editar: (x) => a.POST(pedir(x)), enviar: (x) => b.POST(pedir(x)) }
+    const [a, b, c] = await Promise.all([import('@/app/api/servicios/programacion/route'), import('@/app/api/servicios/programacion/enviar/route'), import('@/app/api/servicios/programacion/odoo/route')])
+    rutas = { editar: (x) => a.POST(pedir(x)), enviar: (x) => b.POST(pedir(x)), odoo: (x) => c.POST(pedir(x)) }
   })
 
   it('envía: orden confirmada, variante correcta y tarea completa', async () => {
@@ -219,7 +220,7 @@ describe('rutas', () => {
     expect((r as { avisos: string[] }).avisos).toHaveLength(2)
   })
 
-  it('edita, y lo enviado solo acepta notas de la oficina', async () => {
+  it('edita, y por esta vía lo enviado solo acepta notas de la oficina', async () => {
     const editar = async (campos: unknown) => (await rutas.editar({ accion: 'editar', cambios: [{ id: 1, campos }] })).json()
     expect(await editar({ placa: 'afo-752' })).toMatchObject({ filas: [{ placa: 'AFO752' }], rechazadas: [] })
     Object.assign(guardada(), { envio_estado: 'enviado', codigo: 'S1' })
@@ -227,6 +228,141 @@ describe('rutas', () => {
     expect(await editar({ zona: 'OK' })).toMatchObject({ filas: [{ zona: 'OK', envio_estado: 'enviado', codigo: 'S1' }] })
     expect((await rutas.editar({ accion: 'eliminar', id: 1 })).status).toBe(409)
     expect(guardada().destino).toBe('QUIMTIA S.A., Lurín')
+  })
+
+  describe('servicio ya enviado', () => {
+    const odooRuta = async (b: unknown) => (await rutas.odoo(b)).json()
+    const cambiar = (campos: unknown, id = 1) => odooRuta({ id, campos }) as Promise<ResultadoCambio>
+    const traer = async () => (await odooRuta({ desde: '2026-12-28', hasta: '2027-01-03' })).cambios as Sincronizada[]
+    const productoDe = () => odoo.atributosDe(odoo.tablas['sale.order.line'][0].product_id as number)
+    beforeEach(async () => { await enviar(); await traer() })
+
+    it('la primera lectura no cambia nada ni borra lo que Odoo no tiene', async () => {
+      expect(guardada()).toMatchObject({ cliente: 'QUIMTIA S.A.', hora_cita: '8:30', agencia: 'BEAGLE', tipo_servicio: 'IMPORTACION', tamanio: '40', tipo_carga: 'IMO' })
+      Object.assign(guardada(), { hora_cita: 'RETIRO', odoo_datos: null })
+      tareas()[0].x_studio_hora_de_cita = 0
+      expect(await traer()).toEqual([])
+      expect(guardada().hora_cita).toBe('RETIRO')
+    })
+
+    it('cambia la misma orden y tarea en Odoo, y la fila', async () => {
+      expect(await cambiar({ conductor: 'Willy Villegas Ruiz', contenedor: 'NUEVO1', hora_cita: '14:20', referencia: null, placa_carreta: 'A2P999' })).toEqual({ ok: true, avisos: [] })
+      expect([ordenes().length, tareas().length]).toEqual([1, 1])
+      expect(tareas()[0]).toMatchObject({ x_studio_conductor: [6, 'Willy Villegas Ruiz'], x_studio_nmero_de_contenedor: 'NUEVO1', x_studio_referenciabooking: false, x_studio_placa_carreta: [8, 'A2P999'] })
+      expect(tareas()[0].x_studio_hora_de_cita).toBeCloseTo(14.333, 2)
+      expect(ordenes()[0]).toMatchObject({ client_order_ref: false, x_studio_nmero_de_contenedor: 'NUEVO1' })
+      expect(guardada()).toMatchObject({ conductor: 'Willy Villegas Ruiz', contenedor: 'NUEVO1', hora_cita: '14:20', referencia: null, placa_carreta: 'A2P999', envio_estado: 'enviado' })
+      expect(await traer()).toEqual([])
+    })
+
+    it('destino de otra zona o tipo distinto: cambia el producto y las casillas, y avisa del precio', async () => {
+      expect(await cambiar({ destino: 'E & M, Ate' })).toMatchObject({ ok: true, avisos: [expect.stringContaining('precio')] })
+      expect(productoDe()).toEqual(['Importación', 'Contenedor 40', 'IMO', 'Zona 4'])
+      expect(await cambiar({ tipo_servicio: 'EXPORTACION', tamanio: '20' })).toMatchObject({ ok: true })
+      expect(productoDe()).toEqual(['Exportación', 'Contenedor 20', 'IMO', 'Zona 4'])
+      expect(Object.values(CAMPOS_FLUJO).filter((c) => tareas()[0][c])).toEqual(['x_studio_es_export'])
+      expect(await cambiar({ cliente: 'E & M S.R.L' })).toMatchObject({ ok: true })
+      expect(ordenes()[0].partner_id).toBe(2)
+      expect(guardada()).toMatchObject({ destino: 'E & M, Ate', tipo_servicio: 'EXPORTACION', tamanio: '20', cliente: 'E & M S.R.L' })
+      expect(await traer()).toEqual([])
+    })
+
+    it('facturada: no cambia cliente ni producto, pero sí lo demás', async () => {
+      odoo.tablas['sale.order.line'][0].qty_invoiced = 1
+      for (const campos of [{ cliente: 'E & M S.R.L' }, { destino: 'E & M, Ate' }]) {
+        expect(await cambiar(campos)).toMatchObject({ ok: false, error: expect.stringContaining('facturada') })
+      }
+      expect(await cambiar({ conductor: 'Willy Villegas Ruiz' })).toMatchObject({ ok: true })
+      expect(guardada()).toMatchObject({ cliente: 'QUIMTIA S.A.', destino: 'QUIMTIA S.A., Lurín' })
+    })
+
+    it('si algo no existe en Odoo no cambia nada en ningún lado', async () => {
+      const antes = JSON.stringify([ordenes(), tareas()])
+      for (const campos of [{ conductor: 'Nadie' }, { placa: 'ZZZ999' }, { destino: 'X', contenedor: 'Y' }, { conductor: null }, { tamanio: '99' }, { agencia: 'NUEVA' }]) {
+        expect(await cambiar(campos)).toMatchObject({ ok: false })
+      }
+      expect(JSON.stringify([ordenes(), tareas()])).toBe(antes)
+      expect(guardada()).toMatchObject({ conductor: 'Raul Pacheco Salas', placa: 'AEV931', contenedor: 'TIFU7210907' })
+    })
+
+    it('trae lo que se cambió en Odoo, también lo que se borró', async () => {
+      Object.assign(guardada(), { observacion: 'nota' })
+      Object.assign(tareas()[0], { x_studio_conductor: [6, 'Willy Villegas Ruiz'], x_studio_almacen_de_destino: [13, 'E & M, Ate'], x_studio_nmero_de_contenedor: false, x_studio_hora_de_cita: 9.25 })
+      expect(await traer()).toEqual([{ codigo: 'S04000', campos: expect.arrayContaining(['conductor', 'destino', 'contenedor', 'hora_cita']), cancelada: false }])
+      expect(guardada()).toMatchObject({ conductor: 'Willy Villegas Ruiz', destino: 'E & M, Ate', contenedor: null, hora_cita: '9:15', observacion: 'nota' })
+      expect(await traer()).toEqual([])
+    })
+
+    it('si en Odoo acaban de cambiar el mismo dato, no lo pisa y lo muestra', async () => {
+      tareas()[0].x_studio_nmero_de_contenedor = 'DE-ODOO'
+      expect(await cambiar({ contenedor: 'DE-PAYBOX' })).toMatchObject({ ok: false, error: expect.stringContaining('DE-ODOO') })
+      expect([tareas()[0].x_studio_nmero_de_contenedor, guardada().contenedor]).toEqual(['DE-ODOO', 'DE-ODOO'])
+      expect(await cambiar({ contenedor: 'DE-PAYBOX' })).toMatchObject({ ok: true })
+      // Otro dato cambiado allá no estorba: quedan los dos
+      tareas()[0].x_studio_conductor = [6, 'Willy Villegas Ruiz']
+      expect(await cambiar({ contenedor: 'OTRO' })).toMatchObject({ ok: true })
+      expect(guardada()).toMatchObject({ contenedor: 'OTRO', conductor: 'Willy Villegas Ruiz' })
+    })
+
+    it('si falla a medias, la siguiente lectura deja la fila igual que Odoo', async () => {
+      odoo.fallar.set('project.task.write', { veces: 1 })
+      expect((await rutas.odoo({ id: 1, campos: { cliente: 'E & M S.R.L', contenedor: 'Z' } })).status).toBe(500)
+      expect(await traer()).toEqual([{ codigo: 'S04000', campos: ['cliente'], cancelada: false }])
+      expect(guardada()).toMatchObject({ cliente: 'E & M S.R.L', contenedor: 'TIFU7210907' })
+    })
+
+    it('cambia de día e intercambia con la fila libre del camión', async () => {
+      db.tablas[T].push(fila({ id: 2, fecha: '2026-12-31', placa: 'AEV931', conductor: 'x' }) as never)
+      expect(await cambiar({ fecha: '2026-12-31' })).toMatchObject({ ok: true })
+      expect(tareas()[0].x_studio_fecha_de_la_programacin).toBe('2026-12-31')
+      expect([guardada().fecha, guardada(2).fecha]).toEqual(['2026-12-31', '2026-12-30'])
+      // De vuelta, pero cambiado en Odoo y viendo otra semana
+      tareas()[0].x_studio_fecha_de_la_programacin = '2027-01-05'
+      expect((await odooRuta({ desde: '2027-01-04', hasta: '2027-01-10' })).cambios).toMatchObject([{ campos: ['fecha'] }])
+      expect(guardada().fecha).toBe('2027-01-05')
+      expect(db.rpcs).toContainEqual(expect.objectContaining({ p_desde: '2027-01-05' }))
+    })
+
+    it('cancelado o eliminado en Odoo: se marca, no se edita y se puede quitar', async () => {
+      ordenes()[0].state = 'cancel'
+      expect(await traer()).toMatchObject([{ cancelada: true }])
+      expect(situacion(guardada()).tipo).toBe('cancelada')
+      expect(await cambiar({ contenedor: 'X' })).toMatchObject({ ok: false, error: expect.stringContaining('cancelada') })
+      ordenes()[0].state = 'sale'
+      await traer()
+      expect(situacion(guardada()).tipo).toBe('enviada')
+      odoo.tablas['sale.order'] = []
+      expect(await traer()).toMatchObject([{ cancelada: true }])
+      expect((await rutas.editar({ accion: 'eliminar', id: 1 })).status).toBe(200)
+      expect(db.tablas[T]).toHaveLength(0)
+    })
+
+    it('filas de la hoja: se enlazan por código; si está en dos días, solo la del día del servicio', async () => {
+      db.tablas[T] = [
+        completa({ id: 1, fecha: '2026-12-29', codigo: 'S04000', envio_estado: 'enviado', contenedor: 'VIEJO' }),
+        completa({ id: 2, codigo: 'S04000', envio_estado: 'enviado', contenedor: 'VIEJO' }),
+      ] as never
+      await traer()
+      expect(guardada(2)).toMatchObject({ odoo_task_id: tareas()[0].id, contenedor: 'TIFU7210907' })
+      expect(guardada(1)).toMatchObject({ odoo_task_id: null, contenedor: 'VIEJO', fecha: '2026-12-29' })
+      expect(await cambiar({ contenedor: 'X' }, 1)).toMatchObject({ ok: false, error: expect.stringContaining('dos filas') })
+    })
+
+    it('permisos y campos', async () => {
+      for (const campos of [{ zona: 'x' }, { codigo: 'x' }, { fecha: 'x' }, {}, null]) expect((await rutas.odoo({ id: 1, campos })).status).toBe(400)
+      db.profile = { role: 'user', module_permissions: { servicios: { enabled: true, can_edit: false } } }
+      expect((await rutas.odoo({ id: 1, campos: { contenedor: 'x' } })).status).toBe(403)
+      expect((await rutas.odoo({ desde: '2026-12-28', hasta: '2027-01-03' })).status).toBe(200)
+      db.profile = { role: 'conductor' }
+      expect((await rutas.odoo({ desde: '2026-12-28', hasta: '2027-01-03' })).status).toBe(403)
+    })
+  })
+
+  it('cambia de día algo que no se envió', async () => {
+    expect((await rutas.editar({ accion: 'mover', id: 1, fecha: '2027-01-02' })).status).toBe(200)
+    expect(guardada()).toMatchObject({ fecha: '2027-01-02', envio_estado: 'pendiente' })
+    Object.assign(guardada(), { envio_estado: 'enviado', codigo: 'S1' })
+    expect((await rutas.editar({ accion: 'mover', id: 1, fecha: '2027-01-03' })).status).toBe(409)
   })
 
   it('corregir una fila con error la deja pendiente otra vez', async () => {

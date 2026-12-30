@@ -137,7 +137,7 @@ export function EnviarDialog({ filas: iniciales, incompletas, onClose, onEnviada
   )
 }
 
-function Nota({ tono, children }: { tono: 'mal' | 'ojo'; children: React.ReactNode }) {
+export function Nota({ tono, children }: { tono: 'mal' | 'ojo'; children: React.ReactNode }) {
   return (
     <p className={`mt-0.5 flex items-start gap-1 text-xs ${tono === 'mal' ? 'text-destructive-ink' : 'text-warning-ink'}`}>
       <AlertTriangle className="mt-0.5 size-3 shrink-0" />{children}
