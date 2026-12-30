@@ -54,12 +54,12 @@ const texto = (v: unknown): string | null => (Array.isArray(v) ? String(v[1] ?? 
 async function leer(uid: number, filas: FilaProgramacion[]): Promise<Map<number, EnOdoo>> {
   const conOrden = filas.filter((f) => f.odoo_order_id || f.codigo)
   if (!conOrden.length) return new Map()
-  const [listas, variantes, ordenes] = await Promise.all([
-    cargarListas(), cargarVariantes(),
-    odooCall<Orden[]>(uid, 'sale.order', 'search_read', [[
-      '|', ['id', 'in', conOrden.flatMap((f) => f.odoo_order_id ?? [])], ['name', 'in', conOrden.flatMap((f) => (f.odoo_order_id ? [] : f.codigo!))],
-    ]], { fields: ['name', 'state', 'partner_id', 'client_order_ref'] }),
-  ])
+  // De a uno: Odoo rechaza los pedidos (429) si le llegan varios a la vez
+  const listas = await cargarListas()
+  const variantes = await cargarVariantes()
+  const ordenes = await odooCall<Orden[]>(uid, 'sale.order', 'search_read', [[
+    '|', ['id', 'in', conOrden.flatMap((f) => f.odoo_order_id ?? [])], ['name', 'in', conOrden.flatMap((f) => (f.odoo_order_id ? [] : f.codigo!))],
+  ]], { fields: ['name', 'state', 'partner_id', 'client_order_ref'] })
   if (!ordenes.length) return new Map()
   const lineas = await odooCall<Linea[]>(uid, 'sale.order.line', 'search_read', [[['order_id', 'in', ordenes.map((o) => o.id)]]],
     { fields: ['order_id', 'product_id', 'qty_invoiced'], order: 'id asc' })
@@ -280,7 +280,7 @@ async function escribir(uid: number, o: EnOdoo, f: FilaProgramacion, cambian: Se
   const vacio = [...cambian].find((c) => (c === 'fecha' || NOMBRES.has(c)) && !f[c])
   if (vacio) return `${NOMBRES.get(vacio) ?? 'FECHA'} no puede quedar vacío`
 
-  const [l, variantes] = await Promise.all([cargarListas(), cargarVariantes()])
+  const [l, variantes] = [await cargarListas(), await cargarVariantes()]
   const orden: Record<string, unknown> = {}
   const extrasOrden: Record<string, unknown> = {}
   const tarea: Record<string, unknown> = {}

@@ -50,14 +50,13 @@ export interface Listas {
 export const cargarListas = conCache<Listas>(async () => {
   const uid = await odooAuth()
   const conArchivados = { context: { active_test: false } }
-  const [clientes, almacenes, conductores, vehiculos, meta] = await Promise.all([
-    odooCall<{ name: string | false }[]>(uid, 'res.partner', 'search_read', [[['is_company', '=', true]]], { fields: ['name'], ...conArchivados }),
-    odooCall<{ id: number; display_name: string; l10n_pe_district: Ref }[]>(uid, 'res.partner', 'search_read', [[['type', '=', 'delivery']]],
-      { fields: ['display_name', 'l10n_pe_district'], order: 'active desc, id asc', ...conArchivados }),
-    odooCall<{ id: number; name: string }[]>(uid, 'hr.employee', 'search_read', [[]], { fields: ['name'], order: 'name asc' }),
-    odooCall<Listas['vehiculos']>(uid, 'fleet.vehicle', 'search_read', [[]], { fields: ['license_plate', 'category_id'], order: 'license_plate asc' }),
-    odooCall<Record<string, { type: string; relation?: string }>>(uid, 'project.task', 'fields_get', [['x_studio_agencia']], { attributes: ['type', 'relation'] }),
-  ])
+  // De a una: Odoo rechaza los pedidos (429) si le llegan varios a la vez
+  const clientes = await odooCall<{ name: string | false }[]>(uid, 'res.partner', 'search_read', [[['is_company', '=', true]]], { fields: ['name'], ...conArchivados })
+  const almacenes = await odooCall<{ id: number; display_name: string; l10n_pe_district: Ref }[]>(uid, 'res.partner', 'search_read', [[['type', '=', 'delivery']]],
+    { fields: ['display_name', 'l10n_pe_district'], order: 'active desc, id asc', ...conArchivados })
+  const conductores = await odooCall<{ id: number; name: string }[]>(uid, 'hr.employee', 'search_read', [[]], { fields: ['name'], order: 'name asc' })
+  const vehiculos = await odooCall<Listas['vehiculos']>(uid, 'fleet.vehicle', 'search_read', [[]], { fields: ['license_plate', 'category_id'], order: 'license_plate asc' })
+  const meta = await odooCall<Record<string, { type: string; relation?: string }>>(uid, 'project.task', 'fields_get', [['x_studio_agencia']], { attributes: ['type', 'relation'] })
   const agencia = meta.x_studio_agencia
   const relacionAgencia = agencia?.type === 'many2one' && agencia.relation ? agencia.relation : null
   // Si apunta a contactos son miles: ahí se sugieren solo las ya usadas
@@ -109,10 +108,8 @@ export const cargarVariantes = conCache<Variante[]>(async () => {
   const [producto] = await odooCall<{ id: number }[]>(uid, 'product.template', 'search_read', [[['name', '=', PRODUCTO]]], { fields: ['id'], limit: 1 })
   if (!producto) throw new Error(`No se encontró el producto «${PRODUCTO}» en Odoo`)
   const dominio = [[['product_tmpl_id', '=', producto.id]]]
-  const [variantes, valores] = await Promise.all([
-    odooCall<{ id: number; product_template_attribute_value_ids: number[] }[]>(uid, 'product.product', 'search_read', dominio, { fields: ['product_template_attribute_value_ids'] }),
-    odooCall<{ id: number; name: string; attribute_id: [number, string] }[]>(uid, 'product.template.attribute.value', 'search_read', dominio, { fields: ['name', 'attribute_id'] }),
-  ])
+  const variantes = await odooCall<{ id: number; product_template_attribute_value_ids: number[] }[]>(uid, 'product.product', 'search_read', dominio, { fields: ['product_template_attribute_value_ids'] })
+  const valores = await odooCall<{ id: number; name: string; attribute_id: [number, string] }[]>(uid, 'product.template.attribute.value', 'search_read', dominio, { fields: ['name', 'attribute_id'] })
   const porId = new Map(valores.map((v) => [v.id, v]))
   return variantes.map((v) => ({
     id: v.id,
@@ -234,7 +231,7 @@ export interface Revision {
 export async function revisar(filas: FilaProgramacion[]): Promise<Revision[]> {
   if (!filas.length) return []
   const uid = await odooAuth()
-  const [listas, variantes] = await Promise.all([cargarListas(), cargarVariantes()])
+  const [listas, variantes] = [await cargarListas(), await cargarVariantes()]
   const clientes = await clientesPorNombre(uid, filas, listas)
   const resueltas = filas.map((f) => ({ f, r: f.odoo_order_id ? null : resolver(f, listas, variantes, clientes) }))
   const buenas = resueltas.flatMap(({ f, r }) => (r && typeof r !== 'string' ? [{ f, r }] : []))
@@ -289,7 +286,7 @@ export async function enviar(id: number, usuario: string, aceptaDuplicado: boole
     let orderId = f.odoo_order_id
     const previa = orderId ? undefined : await ordenPrevia()
 
-    const [listas, variantes] = await Promise.all([cargarListas(), cargarVariantes()])
+    const [listas, variantes] = [await cargarListas(), await cargarVariantes()]
     const r = resolver(f, listas, variantes, await clientesPorNombre(uid, [f], listas))
     if (typeof r === 'string') throw new Error(r)
     if (previa) {
