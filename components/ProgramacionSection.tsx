@@ -15,7 +15,7 @@ import { EnviarDialog } from '@/components/programacion/EnviarDialog'
 import { Grilla, type PosicionMenu } from '@/components/programacion/Grilla'
 import { fechaUTC, hoyLima, sumarDias } from '@/lib/fechas'
 import {
-  CAMPOS, CAMPOS_LIBRES, diasDeSemana, estaBloqueada, lunesDe, seCambiaEnOdoo, NO_LABORABLE, normalizar, situacion, TAMANIOS, TIPOS_CARGA, TIPOS_SERVICIO,
+  camionesDeOdoo, CAMPOS, CAMPOS_LIBRES, diasDeSemana, estaBloqueada, lunesDe, seCambiaEnOdoo, NO_LABORABLE, normalizar, situacion, TAMANIOS, TIPOS_CARGA, TIPOS_SERVICIO,
   type Campo, type FilaProgramacion, type Situacion,
 } from '@/lib/servicios/programacion'
 import { accion, mensajeDe, useCamiones, useCatalogos, useColores, useProgramacion, useSincronizarOdoo, type CambioOdoo } from '@/lib/servicios/useProgramacion'
@@ -64,6 +64,9 @@ export function ProgramacionSection() {
   const { data: camiones, mutate: refrescarCamiones } = useCamiones()
   const { data: colores, mutate: refrescarColores } = useColores()
   const { catalogos, fallo: falloCatalogos, actualizar } = useCatalogos()
+  // La lista es la de Odoo; PayBox solo recuerda el conductor habitual y cuáles no salen
+  const flota = useMemo(() => camionesDeOdoo(catalogos, camiones ?? []), [catalogos, camiones])
+  const salen = flota.filter((c) => c.activo).length
   const dias = useMemo(() => diasDeSemana(lunes), [lunes])
   const { filas, cargando, faltaSql, error, guardando, editar, deshacer, refrescar, esperar } = useProgramacion(dias[0], dias[6], camiones, setParaCambiar)
   const { sincronizando, fallo: falloOdoo, sincronizar } = useSincronizarOdoo(dias[0], dias[6], !cargando && !faltaSql && !error && !paraEnviar && !paraCambiar && (!!catalogos || !!falloCatalogos), (cambios) => {
@@ -81,7 +84,7 @@ export function ProgramacionSection() {
     const unir = (...listas: (string[] | undefined)[]) => [...new Set(listas.flatMap((l) => l ?? []))]
     const almacenes = catalogos?.almacenes.map((a) => a.nombre) ?? []
     return {
-      placa: unir(camiones?.map((c) => c.placa), catalogos?.placas),
+      placa: unir(flota.map((c) => c.placa), catalogos?.placas),
       placa_carreta: catalogos?.carretas ?? [],
       cliente: [NO_LABORABLE, ...(catalogos?.clientes ?? [])],
       tipo_servicio: TIPOS_SERVICIO, tipo_carga: TIPOS_CARGA, tamanio: TAMANIOS,
@@ -89,7 +92,7 @@ export function ProgramacionSection() {
       almacen_retiro: almacenes, destino: almacenes,
       conductor: catalogos?.conductores ?? [],
     }
-  }, [catalogos, camiones, filas])
+  }, [catalogos, flota, filas])
   const zonas = useMemo(() => new Map(catalogos?.almacenes.map((a) => [a.nombre, a.zona])), [catalogos])
   const detalleOpcion = useCallback((campo: Campo, opcion: string) => {
     if (campo === 'destino') return zonas.get(opcion) ?? 'sin zona'
@@ -277,11 +280,11 @@ export function ProgramacionSection() {
                 <div className={cn('flex flex-wrap items-center justify-center gap-3 rounded-lg border bg-card text-sm', filas.length ? 'px-3 py-2' : 'flex-col p-10')}>
                   <p>{filas.length ? `Sin filas todavía: ${sinFilas.map((d) => `${dia(d, { weekday: 'short' })} ${dia(d, { day: 'numeric' })}`).join(', ')}.` : 'Esta semana todavía no está creada.'}</p>
                   {puedeEditar && (
-                    <Button size="sm" onClick={crearDias} disabled={ocupado || !camiones?.length} className="gap-1.5">
+                    <Button size="sm" onClick={crearDias} disabled={ocupado || !salen} className="gap-1.5">
                       {ocupado ? <Loader2 className="size-4 animate-spin" /> : <CalendarPlus className="size-4" />}{filas.length ? 'Crear esos días' : 'Crear semana'}
                     </Button>
                   )}
-                  {!filas.length && <p className="text-xs text-muted-foreground">Una fila por camión y día, con su conductor habitual ({camiones?.length ?? 0} camiones).</p>}
+                  {!filas.length && <p className="text-xs text-muted-foreground">Una fila por camión y día, con su conductor habitual ({salen} camiones).</p>}
                 </div>
               )}
               {filas.length > 0 && (visibles.length ? (
@@ -327,7 +330,7 @@ export function ProgramacionSection() {
       {paraEnviar && <EnviarDialog {...paraEnviar} onClose={() => setParaEnviar(null)} onEnviada={refrescar} />}
       {paraMover && <MoverDialog fila={paraMover} onMover={(fecha) => mover(paraMover, fecha)} onClose={() => setParaMover(null)} />}
       {paraCambiar && <ActualizarDialog cambios={paraCambiar} onClose={() => { setParaCambiar(null); refrescar() }} />}
-      {ventana === 'camiones' && <CamionesDialog camiones={camiones ?? []} conductores={catalogos?.conductores ?? []} refrescar={() => refrescarCamiones()} onClose={() => setVentana(null)} />}
+      {ventana === 'camiones' && <CamionesDialog camiones={flota} fallo={falloCatalogos} conductores={catalogos?.conductores ?? []} refrescar={() => refrescarCamiones()} onClose={() => setVentana(null)} />}
       {ventana === 'colores' && <ColoresDialog colores={colores ?? []} clientes={opciones.cliente ?? []} puedeEditar={puedeEditar} refrescar={() => refrescarColores()} onClose={() => setVentana(null)} />}
       {ventana === 'importar' && <ImportarDialog desdeInicial={lunes} onListo={refrescar} onClose={() => setVentana(null)} />}
     </div>

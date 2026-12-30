@@ -34,7 +34,27 @@ export interface FilaProgramacion extends Valores {
   odoo_datos: Partial<DatosOdoo> | null
   updated_at: string
 }
-export interface Camion { placa: string; conductor: string | null }
+/** Lo que PayBox recuerda de un camión. La lista de camiones es la de Odoo. */
+export interface Camion {
+  placa: string
+  /** Conductor habitual */
+  conductor: string | null
+  /** false = no se le crea fila. Falta mientras no se corra su migración. */
+  activo?: boolean
+}
+
+/**
+ * Camiones de Odoo para la programación: los tractos y cualquier otro vehículo
+ * que ya se usaba aquí. `enOdoo` null = no se pudo leer Odoo: solo los guardados.
+ */
+export function camionesDeOdoo(enOdoo: { tractos: string[]; placas: string[]; carretas: string[] } | null | undefined, guardados: Camion[]) {
+  const deOdoo = enOdoo && new Set([...enOdoo.placas, ...enOdoo.carretas])
+  const placas = enOdoo ? [...new Set([...enOdoo.tractos, ...guardados.map((c) => c.placa).filter((p) => deOdoo!.has(p))])] : guardados.map((c) => c.placa)
+  return placas.sort().map((placa) => {
+    const g = guardados.find((c) => c.placa === placa)
+    return { placa, conductor: g?.conductor ?? null, activo: g?.activo ?? true }
+  })
+}
 
 export const NO_LABORABLE = 'NO LABORABLE'
 export const TIPOS_SERVICIO = ['IMPORTACION', 'EXPORTACION', 'TRASLADO', 'DESPACHO']

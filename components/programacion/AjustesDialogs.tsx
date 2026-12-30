@@ -1,15 +1,17 @@
 'use client'
 
 import { useId, useState } from 'react'
-import { FileSpreadsheet, Loader2, Plus, Trash2 } from 'lucide-react'
+import { FileSpreadsheet, Loader2, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { FiltroBuscable } from '@/components/FiltroBuscable'
 import type { Camion } from '@/lib/servicios/programacion'
 import { leerRegOp, type FilaImportada } from '@/lib/servicios/programacionExcel'
 import { accion, mensajeDe } from '@/lib/servicios/useProgramacion'
+import { cn } from '@/lib/utils'
 import { fechaCorta } from './columnas'
 
 /** Guarda y avisa si falla. */
@@ -33,36 +35,38 @@ function useGuardar(refrescar: () => Promise<unknown>) {
 
 const SIN_CONDUCTOR = 'Sin conductor'
 
-export function CamionesDialog({ camiones, conductores, refrescar, onClose }: {
-  camiones: Camion[]; conductores: string[]; refrescar: () => Promise<unknown>; onClose: () => void
+export function CamionesDialog({ camiones, conductores, fallo, refrescar, onClose }: {
+  camiones: Camion[]
+  conductores: string[]
+  /** Por qué no se pudo leer Odoo */
+  fallo: string | null
+  refrescar: () => Promise<unknown>
+  onClose: () => void
 }) {
   const { ocupado, guardar } = useGuardar(refrescar)
-  const [placa, setPlaca] = useState('')
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
       <DialogContent className="flex max-h-[90dvh] flex-col sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Camiones y conductores</DialogTitle>
-          <DialogDescription>Cada semana nueva trae una fila por día para estos camiones, con su conductor habitual. Las semanas ya creadas no cambian.</DialogDescription>
+          <DialogDescription>
+            Los camiones son los de Odoo: para agregar o dar de baja uno, hazlo allá. Los marcados tendrán su fila en cada semana nueva, con su conductor habitual. Las semanas ya creadas no cambian.
+          </DialogDescription>
         </DialogHeader>
+        {fallo && <p className="rounded-md bg-warning-soft px-3 py-2 text-xs text-warning-ink">No se pudo leer Odoo: esta es la última lista guardada.</p>}
         <ul className="min-h-72 flex-1 space-y-1 overflow-y-auto pr-1">
           {camiones.map((c) => (
             <li key={c.placa} className="flex items-center gap-2">
-              <span className="w-20 shrink-0 text-sm font-semibold tabular-nums">{c.placa}</span>
+              <label className={cn('flex w-28 shrink-0 items-center gap-2 text-sm font-semibold tabular-nums', !c.activo && 'text-muted-foreground')}>
+                <Checkbox checked={c.activo} disabled={ocupado} aria-label={`${c.placa} sale en la programación`}
+                  onCheckedChange={(v) => guardar({ accion: 'camion', placa: c.placa, activo: v === true })} />
+                {c.placa}
+              </label>
               <FiltroBuscable className="flex-1" value={c.conductor ?? 'all'} allLabel={SIN_CONDUCTOR} options={conductores}
                 onChange={(v) => guardar({ accion: 'camion', placa: c.placa, conductor: v === 'all' ? null : v })} />
-              <Button variant="ghost" size="icon" disabled={ocupado} aria-label={`Quitar ${c.placa}`} title="Quitar de la programación"
-                onClick={() => guardar({ accion: 'camion', placa: c.placa, quitar: true })}><Trash2 className="size-4" /></Button>
             </li>
           ))}
         </ul>
-        <form className="flex gap-2 border-t pt-3" onSubmit={async (e) => {
-          e.preventDefault()
-          if (await guardar({ accion: 'camion', placa, conductor: null })) setPlaca('')
-        }}>
-          <Input value={placa} onChange={(e) => setPlaca(e.target.value.toUpperCase())} placeholder="Placa nueva" aria-label="Placa nueva" />
-          <Button type="submit" variant="outline" disabled={ocupado || !placa.trim() || camiones.some((c) => c.placa === placa.replace(/[\s-]/g, ''))} className="gap-1.5"><Plus className="size-4" />Agregar</Button>
-        </form>
       </DialogContent>
     </Dialog>
   )
