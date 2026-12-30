@@ -5,7 +5,7 @@ import { Check, ExternalLink, MapPin, Route } from 'lucide-react'
 import { getHitosForTask, type TaskTypeFlags } from '@/lib/servicios/hitos'
 import { tiemposHitos } from '@/lib/servicios/fechasHitos'
 import {
-  AVISOS, avisoLejos, avisosDeMarca, demoraSubida, esHitoDeAlmacen, lugarEsperado, textoRechazo, type Aviso, type Marca,
+  AVISOS, avisoLejos, avisosDeMarca, demoraSubida, esHitoDeAlmacen, esLlegada, lugarEsperado, textoRechazo, type Aviso, type Marca,
 } from '@/lib/servicios/marcas'
 import type { Zonas } from '@/lib/servicios/marcasDatos'
 import { CIERRE_TEXTO, type Cierre } from '@/lib/servicios/progreso'
@@ -78,7 +78,10 @@ export function RecorridoServicio({ task, locations, registros, marcas, zonas, c
           const lejos = !marca && loc ? avisoLejos(loc, hito.key, esperado, zonas.lugares, zonas.cocheras) : null
           if (lejos) avisos.push({ tipo: 'lejos', texto: lejos })
           const demora = marca && marca.accion === 'marca' ? demoraSubida(marca) : null
-          const abierto = mapa === hito.key
+          // El mapa solo donde ayuda a comprobar algo; en el resto repite el mismo punto
+          const conMapa = !!loc && (esLlegada(hito.key) || avisos.some(a => a.tipo === 'lejos'))
+          const conUbicar = puedeEditar && !!loc && !!esperado && esHitoDeAlmacen(hito.key)
+          const abierto = conMapa && mapa === hito.key
           return (
             <li key={hito.key} className="relative flex gap-3 pb-4 last:pb-0">
               {i < filas.length - 1 && (
@@ -115,12 +118,15 @@ export function RecorridoServicio({ task, locations, registros, marcas, zonas, c
                     {demora && marca && <p>Llegó al sistema el {formatOdooDateTime(marca.recibido_at)} ({demora})</p>}
                   </div>
                 )}
-                {loc ? (
+                {!loc && marcado && <p className="mt-1 text-xs text-muted-foreground">Sin ubicación registrada</p>}
+                {(conMapa || conUbicar) && (
                   <div className="mt-1 flex flex-wrap gap-x-4">
-                    <button type="button" className={ACCION} aria-expanded={abierto} onClick={() => setMapa(abierto ? null : hito.key)}>
-                      <MapPin className="h-3.5 w-3.5" aria-hidden /> {abierto ? 'Ocultar mapa' : 'Ver mapa'}
-                    </button>
-                    {puedeEditar && esperado && esHitoDeAlmacen(hito.key) && (
+                    {conMapa && (
+                      <button type="button" className={ACCION} aria-expanded={abierto} onClick={() => setMapa(abierto ? null : hito.key)}>
+                        <MapPin className="h-3.5 w-3.5" aria-hidden /> {abierto ? 'Ocultar mapa' : 'Ver mapa'}
+                      </button>
+                    )}
+                    {conUbicar && (
                       <button
                         type="button"
                         className={`${ACCION} text-left`}
@@ -133,7 +139,7 @@ export function RecorridoServicio({ task, locations, registros, marcas, zonas, c
                       </button>
                     )}
                   </div>
-                ) : marcado && <p className="mt-1 text-xs text-muted-foreground">Sin ubicación registrada</p>}
+                )}
                 {loc && abierto && (
                   <div className="mt-2 overflow-hidden rounded-lg border border-border/60">
                     <iframe

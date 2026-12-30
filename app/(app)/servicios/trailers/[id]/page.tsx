@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
-import { Building2, Camera, ChevronLeft, ChevronRight, Package, RefreshCw, User } from 'lucide-react'
+import { Building2, Camera, ChevronLeft, ChevronRight, Package, Pencil, RefreshCw, User } from 'lucide-react'
 import { tipoServicioLabelFor } from '@/lib/servicios/hitos'
 import { registrosPorStep } from '@/lib/servicios/fechasHitos'
 import { vecinosDe, urlListaTrailers, type ServicioNav } from '@/lib/servicios/navegacion'
@@ -23,6 +23,7 @@ import { formatDate, formatOdooTime } from '@/components/servicio-detalle/format
 import { GeoenlacesServicio, type AutoGeolink } from '@/components/servicio-detalle/GeoenlacesServicio'
 import { Dato, Panel } from '@/components/servicio-detalle/Panel'
 import { RecorridoServicio } from '@/components/servicio-detalle/RecorridoServicio'
+import { ServiciosEditModal } from '@/components/ServiciosEditModal'
 import { UbicarLugarDialog, type PuntoAGuardar } from '@/components/UbicarLugarDialog'
 
 // Flecha a otro servicio de la lista filtrada; deshabilitada en los extremos.
@@ -135,6 +136,7 @@ export default function ServicioDetailPage() {
       setConductor(data.conductor)
       setCliente(data.cliente)
       setStages(data.stages ?? [])
+      setValidFields(data.validFields ?? [])
 
       const supabase = createClient()
       const [{ data: locs }, { data: fotos }, marcasServicio, zonasActuales, { data: cierres }] = await Promise.all([
@@ -174,6 +176,8 @@ export default function ServicioDetailPage() {
 
   // Cambio manual de etapa, igual que la barra de etapas de Odoo
   const [stages, setStages] = useState<{ id: number; name: string }[]>([])
+  const [validFields, setValidFields] = useState<string[]>([])
+  const [editando, setEditando] = useState(false)
   const [cambiandoEtapa, setCambiandoEtapa] = useState(false)
   const puedeEditar = usePuedeEditarServicios()
   // Volver a la tabla con los mismos filtros con que se dejó (sessionStorage:
@@ -234,6 +238,15 @@ export default function ServicioDetailPage() {
         onClose={() => setPuntoAGuardar(null)}
         onGuardado={lugar => setZonas(z => ({ ...z, lugares: [...z.lugares.filter(l => l.nombre !== lugar.nombre), lugar] }))}
       />
+      {editando && task && (
+        <ServiciosEditModal
+          task={task}
+          validFields={validFields}
+          stages={stages}
+          onClose={() => setEditando(false)}
+          onSaved={() => { setEditando(false); toast.success('Cambios guardados'); fetchDetail() }}
+        />
+      )}
       <div className="flex items-center justify-between gap-2">
         <Link href={volverHref} className="inline-flex min-h-9 items-center gap-1 text-sm font-medium text-primary hover:underline">
           <ChevronLeft className="h-4 w-4" aria-hidden /> Servicios
@@ -248,11 +261,21 @@ export default function ServicioDetailPage() {
           <button
             onClick={fetchDetail}
             disabled={loading}
+            aria-label="Actualizar"
             className="inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors hover:bg-muted/50 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden />
-            Actualizar
+            <span className="hidden sm:inline">Actualizar</span>
           </button>
+          {puedeEditar && (
+            <button
+              onClick={() => setEditando(true)}
+              disabled={loading || !task || validFields.length === 0}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden /> Editar
+            </button>
+          )}
         </div>
       </div>
 

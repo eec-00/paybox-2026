@@ -515,11 +515,11 @@ export function ServiciosEditModal({ task, validFields, stages, onClose, onSaved
 
   return (
     <Dialog open onOpenChange={abierto => { if (!abierto) cerrar() }}>
-      <DialogContent className="w-[72vw]! max-w-[72vw]! max-h-[92vh] overflow-hidden flex flex-col p-0 gap-0">
+      <DialogContent className="w-[calc(100vw-1rem)]! max-w-[calc(100vw-1rem)]! max-h-[92dvh] lg:w-[72vw]! lg:max-w-[72vw]! [&>button:last-child]:text-white overflow-hidden flex flex-col p-0 gap-0">
         <DialogTitle className="sr-only">{task.name as string}</DialogTitle>
 
         {/* ── Header ── */}
-        <div className="bg-primary px-5 py-3 text-white shrink-0 flex items-center gap-3">
+        <div className="bg-primary py-3 pl-5 pr-12 text-white shrink-0 flex items-center gap-3">
           <div className="p-1.5 bg-white/15 rounded-lg shrink-0">
             <Truck className="h-4 w-4" />
           </div>
@@ -535,12 +535,12 @@ export function ServiciosEditModal({ task, validFields, stages, onClose, onSaved
         </div>
 
         {/* ── Body ── */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-muted/20">
+        <div className="flex-1 overflow-y-auto p-3 space-y-4 bg-muted/20 sm:p-5">
 
           {/* ① PROGRAMACIÓN — banda prominente */}
           <div className="bg-background rounded-xl border p-4">
             <p className="text-2xs font-bold uppercase tracking-widest text-muted-foreground mb-3">① Programación</p>
-            <div className="grid grid-cols-5 gap-3 items-end">
+            <div className="grid grid-cols-2 gap-3 items-end lg:grid-cols-5">
               <div className="space-y-1">
                 <FieldLabel>Etapa</FieldLabel>
                 <Select value={stageId} onValueChange={setStageId}>
@@ -562,7 +562,7 @@ export function ServiciosEditModal({ task, validFields, stages, onClose, onSaved
                 <FieldLabel>Hora de Cita</FieldLabel>
                 <Input type="time" value={horaCita} onChange={e => setHoraCita(e.target.value)} className="h-9 text-sm font-mono" />
               </div>
-              <div className="col-span-1 space-y-1">
+              <div className="col-span-2 space-y-1 lg:col-span-1">
                 <FieldLabel>Cliente</FieldLabel>
                 <ReadonlyField value={m2oName(task.partner_id)} />
               </div>
@@ -580,7 +580,7 @@ export function ServiciosEditModal({ task, validFields, stages, onClose, onSaved
           </div>
 
           {/* ② VEHÍCULOS & CONDUCTOR | ③ DETALLES LOGÍSTICOS — side by side */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid gap-4 lg:grid-cols-2">
 
             {/* Vehículos */}
             <div className="bg-background rounded-xl border p-4 space-y-3">
@@ -711,7 +711,7 @@ export function ServiciosEditModal({ task, validFields, stages, onClose, onSaved
             <p className="text-2xs font-bold uppercase tracking-widest text-muted-foreground mb-3">
               ④ Tiempos Operativos · {tipoServicioLabelFor(task as TaskTypeFlags)}
             </p>
-            <div className="grid grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-3 lg:grid-cols-6 lg:items-stretch">
               {hitos.map(h => (
                 <div key={h.field} className="space-y-1 text-center">
                   <FieldLabel>{h.label}</FieldLabel>
@@ -737,8 +737,8 @@ export function ServiciosEditModal({ task, validFields, stages, onClose, onSaved
         </div>
 
         {/* ── Footer ── */}
-        <div className="border-t px-5 py-3 flex items-center justify-between shrink-0 bg-background">
-          <p className="text-xs text-muted-foreground">Solo campos modificados → Odoo</p>
+        <div className="border-t px-5 py-3 flex items-center justify-end sm:justify-between shrink-0 bg-background">
+          <p className="hidden text-xs text-muted-foreground sm:block">Solo campos modificados → Odoo</p>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={cerrar} disabled={saving}>Cancelar</Button>
             <Button size="sm" onClick={handleSave} disabled={saving || loadingLookups} className="gap-2 min-w-[130px]">

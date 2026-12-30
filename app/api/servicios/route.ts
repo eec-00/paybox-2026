@@ -111,6 +111,42 @@ async function getValidFields(uid: number): Promise<string[]> {
   return [...BASE_FIELDS, ...valid]
 }
 
+// Las subtareas (ej. "Devolución de vacío", "Retiro de vacío –
+// Exportación") se crean duplicando una plantilla en blanco (ver
+// automatización de Odoo), no copiando los datos del servicio padre —
+// así que contenedor, booking, agencia y almacén de devolución les
+// quedan vacíos en la tabla aunque describen el mismo servicio. Si vienen
+// vacíos, se completan con los del servicio padre (nunca se pisa lo que
+// la subtarea sí trae propio, como su placa/conductor).
+async function completarDesdePadre(uid: number, tasks: any[], validFields: string[]): Promise<void> {
+  const PARENT_FALLBACK_FIELDS = [
+    'x_studio_nmero_de_contenedor', 'x_studio_referenciabooking',
+    'x_studio_agencia', 'x_studio_almacen_de_devolucion',
+  ].filter(f => validFields.includes(f))
+
+  if (PARENT_FALLBACK_FIELDS.length > 0) {
+    const parentIds = Array.from(new Set(
+      tasks
+        .filter(t => Array.isArray(t.parent_id) && PARENT_FALLBACK_FIELDS.some(f => !t[f]))
+        .map(t => t.parent_id[0] as number)
+    ))
+    if (parentIds.length > 0) {
+      const parents = await odooCall<any[]>(
+        uid, 'project.task', 'read', [parentIds], { fields: PARENT_FALLBACK_FIELDS }
+      )
+      const parentById = new Map(parents.map(p => [p.id, p]))
+      for (const t of tasks) {
+        if (!Array.isArray(t.parent_id)) continue
+        const parent = parentById.get(t.parent_id[0])
+        if (!parent) continue
+        for (const f of PARENT_FALLBACK_FIELDS) {
+          if (!t[f] && parent[f]) t[f] = parent[f]
+        }
+      }
+    }
+  }
+}
+
 export async function GET(request: Request) {
   try {
     // La lista y el detalle exponen clientes y datos de todos los servicios:
@@ -150,6 +186,7 @@ export async function GET(request: Request) {
       if (!tasks.length) {
         return NextResponse.json({ error: 'Servicio no encontrado' }, { status: 404 })
       }
+      await completarDesdePadre(uid, tasks, validFields)
       const task = tasks[0]
 
       let conductor: Record<string, unknown> | null = null
@@ -213,7 +250,7 @@ export async function GET(request: Request) {
         stages = []
       }
 
-      return NextResponse.json({ task, conductor, cliente, stages })
+      return NextResponse.json({ task, conductor, cliente, stages, validFields })
     }
 
     if (debugFields) {
@@ -278,39 +315,7 @@ export async function GET(request: Request) {
       }
     )
 
-    // Las subtareas (ej. "Devolución de vacío", "Retiro de vacío –
-    // Exportación") se crean duplicando una plantilla en blanco (ver
-    // automatización de Odoo), no copiando los datos del servicio padre —
-    // así que contenedor, booking, agencia y almacén de devolución les
-    // quedan vacíos en la tabla aunque describen el mismo servicio. Si vienen
-    // vacíos, se completan con los del servicio padre (nunca se pisa lo que
-    // la subtarea sí trae propio, como su placa/conductor).
-    const PARENT_FALLBACK_FIELDS = [
-      'x_studio_nmero_de_contenedor', 'x_studio_referenciabooking',
-      'x_studio_agencia', 'x_studio_almacen_de_devolucion',
-    ].filter(f => validFields.includes(f))
-
-    if (PARENT_FALLBACK_FIELDS.length > 0) {
-      const parentIds = Array.from(new Set(
-        tasks
-          .filter(t => Array.isArray(t.parent_id) && PARENT_FALLBACK_FIELDS.some(f => !t[f]))
-          .map(t => t.parent_id[0] as number)
-      ))
-      if (parentIds.length > 0) {
-        const parents = await odooCall<any[]>(
-          uid, 'project.task', 'read', [parentIds], { fields: PARENT_FALLBACK_FIELDS }
-        )
-        const parentById = new Map(parents.map(p => [p.id, p]))
-        for (const t of tasks) {
-          if (!Array.isArray(t.parent_id)) continue
-          const parent = parentById.get(t.parent_id[0])
-          if (!parent) continue
-          for (const f of PARENT_FALLBACK_FIELDS) {
-            if (!t[f] && parent[f]) t[f] = parent[f]
-          }
-        }
-      }
-    }
+    await completarDesdePadre(uid, tasks, validFields)
 
     const stages = await odooCall<{ id: number; name: string }[]>(
       uid,
