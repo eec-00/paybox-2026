@@ -80,6 +80,10 @@ export function esHitoDeAlmacen(hitoKey: string): boolean {
     || hitoKey === 'inicio_carga' || hitoKey === 'fin_carga'
 }
 
+/** Llegadas a un almacén, al cliente o a la cochera: donde el mapa sirve para
+ * comprobar que el conductor estuvo ahí. */
+export const esLlegada = (hitoKey: string): boolean => /^lleg(ada|ue)_/.test(hitoKey)
+
 function campoAlmacen(tipo: ReturnType<typeof detectTipoServicio>, hitoKey: string): CampoAlmacen | null {
   if (DEVOLUCION.has(hitoKey)) return 'x_studio_almacen_de_devolucion'
   if (hitoKey === 'inicio_carga' || hitoKey === 'fin_carga') {
