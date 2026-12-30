@@ -66,7 +66,7 @@ export function ProgramacionSection() {
   const { catalogos, fallo: falloCatalogos, actualizar } = useCatalogos()
   const dias = useMemo(() => diasDeSemana(lunes), [lunes])
   const { filas, cargando, faltaSql, error, guardando, editar, deshacer, refrescar, esperar } = useProgramacion(dias[0], dias[6], camiones, setParaCambiar)
-  const { sincronizando, fallo: falloOdoo, sincronizar } = useSincronizarOdoo(dias[0], dias[6], !cargando && !faltaSql && !error, (cambios) => {
+  const { sincronizando, fallo: falloOdoo, sincronizar } = useSincronizarOdoo(dias[0], dias[6], !cargando && !faltaSql && !error && !paraEnviar && !paraCambiar && (!!catalogos || !!falloCatalogos), (cambios) => {
     refrescar()
     const lineas = cambios.slice(0, 4).map((c) => `${c.codigo}: ${c.cancelada ? 'cancelado' : c.campos.map((x) => nombreDeCampo(x).toLowerCase()).join(', ')}`)
     toast.info(cambios.length === 1 ? 'Un servicio cambió en Odoo' : `${cambios.length} servicios cambiaron en Odoo`, {
