@@ -75,6 +75,8 @@ export interface Catalogos {
   almacenes: { nombre: string; zona: string | null }[]
   conductores: string[]
   placas: string[]
+  /** De `placas`, los que jalan carreta: los que salen en la programación */
+  tractos: string[]
   carretas: string[]
   agencias: string[]
 }
@@ -83,9 +85,10 @@ const ordenados = (xs: string[]) => [...new Set(xs.map((x) => x.trim()).filter(B
 
 export async function catalogos(forzar: boolean): Promise<Catalogos> {
   const l = await cargarListas(forzar)
-  const placas = (carreta: boolean) => ordenados(l.vehiculos
-    .filter((v) => /carreta|remolque|trailer/i.test(v.category_id ? v.category_id[1] : '') === carreta)
-    .map((v) => normalizarPlaca(v.license_plate || '')))
+  const deTipo = (sirve: (categoria: string) => boolean) => ordenados(l.vehiculos
+    .filter((v) => sirve(v.category_id ? v.category_id[1] : '')).map((v) => normalizarPlaca(v.license_plate || '')))
+  const placas = (carreta: boolean) => deTipo((c) => /carreta|remolque|trailer/i.test(c) === carreta)
+  const tractos = deTipo((c) => /tracto/i.test(c))
   const zonas = new Map(l.almacenes.map((a) => [a.nombre, a.zona] as const).reverse())
   const carretas = placas(true)
   return {
@@ -93,6 +96,7 @@ export async function catalogos(forzar: boolean): Promise<Catalogos> {
     almacenes: ordenados(l.almacenes.map((a) => a.nombre)).map((nombre) => ({ nombre, zona: zonas.get(nombre) ?? null })),
     conductores: ordenados(l.conductores.map((c) => c.name)),
     placas: placas(false),
+    tractos,
     // Si los vehículos no tienen categoría, se ofrecen todos
     carretas: carretas.length ? carretas : placas(false),
     agencias: ordenados(l.agencias),

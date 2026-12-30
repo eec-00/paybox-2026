@@ -6,7 +6,7 @@ import * as XLSX from 'xlsx'
 import { clienteFalso, crearDb, type DbFalsa } from '@/test/supabaseFalso'
 import { crearOdoo } from '@/test/odooFalso'
 import {
-  CAMPOS, CAMPOS_FLUJO, clasificar, horaDecimal, limpiarValor, lunesDe, situacion, zonaDeDistrito, type FilaProgramacion,
+  camionesDeOdoo, CAMPOS, CAMPOS_FLUJO, clasificar, horaDecimal, limpiarValor, lunesDe, situacion, zonaDeDistrito, type FilaProgramacion,
 } from '@/lib/servicios/programacion'
 import { escribirCopiado, leerPegado, leerRegOp } from '@/lib/servicios/programacionExcel'
 import type { ResultadoEnvio, Revision } from '@/lib/servicios/programacionOdoo'
@@ -356,6 +356,27 @@ describe('rutas', () => {
       db.profile = { role: 'conductor' }
       expect((await rutas.odoo({ desde: '2026-12-28', hasta: '2027-01-03' })).status).toBe(403)
     })
+  })
+
+  it('crea la semana con los camiones de Odoo; si no responde, con los guardados', async () => {
+    odoo.tablas['fleet.vehicle'].push({ id: 9, license_plate: 'NUE-123', category_id: [1, 'Tractos'] }, { id: 10, license_plate: 'CAM111', category_id: [3, 'Camioneta'] }, { id: 11, license_plate: 'RIG222', category_id: false })
+    db.tablas.programacion_camiones = [{ placa: 'RIG222', conductor: 'x' }, { placa: 'VENDIDO', conductor: null }]
+    const crear = () => rutas.editar({ accion: 'crear_dias', desde: '2026-12-28', hasta: '2027-01-03' })
+    expect((await crear()).status).toBe(200)
+    expect(db.rpcs!.at(-1)).toMatchObject({ nombre: 'programacion_crear_dias', p_placas: ['AEV931', 'NUE123', 'RIG222'] })
+    expect(camionesDeOdoo(null, [{ placa: 'B', conductor: 'x', activo: false }, { placa: 'A', conductor: null }]))
+      .toEqual([{ placa: 'A', conductor: null, activo: true }, { placa: 'B', conductor: 'x', activo: false }])
+    // Marcar y cambiar el conductor son independientes
+    await rutas.editar({ accion: 'camion', placa: 'RIG222', activo: false })
+    await rutas.editar({ accion: 'camion', placa: 'RIG222', conductor: 'y' })
+    expect(db.tablas.programacion_camiones[0]).toMatchObject({ activo: false, conductor: 'y' })
+    expect((await rutas.editar({ accion: 'camion', placa: 'RIG222' })).status).toBe(400)
+  })
+  it('sin respuesta de Odoo, la semana se crea igual', async () => {
+    odoo.fallar.set('fleet.vehicle.search_read', { veces: 1 })
+    db.tablas.programacion_camiones = [{ placa: 'RIG222', conductor: 'x' }]
+    expect((await rutas.editar({ accion: 'crear_dias', desde: '2026-12-28', hasta: '2027-01-03' })).status).toBe(200)
+    expect(db.rpcs!.at(-1)).toMatchObject({ p_placas: null })
   })
 
   it('cambia de día algo que no se envió', async () => {

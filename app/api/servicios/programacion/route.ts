@@ -5,7 +5,7 @@ import {
   CAMPOS, CAMPOS_LIBRES, COLOR_VALIDO, estaBloqueada, limpiarValor, MAX_CAMBIOS, normalizarPlaca,
   type Campo, type FilaProgramacion,
 } from '@/lib/servicios/programacion'
-import { acomodarDia, asegurarDia } from '@/lib/servicios/programacionSync'
+import { acomodarDia, asegurarDia, crearDias } from '@/lib/servicios/programacionSync'
 import { error400, error500, esFecha, esId, exigirServicios, FALTA_SQL, TABLA } from '@/lib/servicios/programacionServidor'
 
 type Admin = ReturnType<typeof createAdminClient>
@@ -49,9 +49,7 @@ export async function POST(request: NextRequest) {
     switch (body.accion) {
       case 'crear_dias': {
         if (!esFecha(body.desde) || !esFecha(body.hasta)) return error400('Fechas inválidas')
-        const { data, error } = await admin.rpc('programacion_crear_dias', { p_desde: body.desde, p_hasta: body.hasta, p_usuario: usuario })
-        revisarError(error)
-        return NextResponse.json({ creadas: data })
+        return NextResponse.json({ creadas: await crearDias(admin, body.desde, body.hasta, usuario) })
       }
 
       case 'editar': {
@@ -123,10 +121,14 @@ export async function POST(request: NextRequest) {
       case 'camion': {
         const placa = normalizarPlaca(body.placa)
         if (!/^[A-Z0-9]{5,8}$/.test(placa)) return error400('Placa inválida')
-        const { error } = body.quitar === true
-          ? await admin.from('programacion_camiones').delete().eq('placa', placa)
-          : await admin.from('programacion_camiones').upsert(
-            { placa, conductor: limpiarValor('conductor', body.conductor), updated_at: new Date().toISOString(), updated_by: usuario }, { onConflict: 'placa' })
+        // Solo lo que viene: marcar un camión no borra su conductor, ni al revés
+        const cambios = {
+          ...('conductor' in body ? { conductor: limpiarValor('conductor', body.conductor) } : {}),
+          ...(typeof body.activo === 'boolean' ? { activo: body.activo } : {}),
+        }
+        if (!Object.keys(cambios).length) return error400('Nada que cambiar')
+        const { error } = await admin.from('programacion_camiones')
+          .upsert({ placa, ...cambios, updated_at: new Date().toISOString(), updated_by: usuario }, { onConflict: 'placa' })
         revisarError(error)
         return NextResponse.json({ ok: true })
       }

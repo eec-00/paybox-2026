@@ -14,14 +14,15 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { odooAuth, odooCall } from '@/lib/odoo'
+import { faltaSql } from './marcas'
 import {
-  CAMPOS_FLUJO, cambiosDeOdoo, cargaDeHoja, clasificar, horaDecimal, horaDeDecimal, mismoValor, normalizarPlaca, OBLIGATORIOS,
-  SERVICIO_DE_FLUJO, servicioDeHoja, situacion, tamanioDeHoja, type CampoOdoo, type DatosOdoo, type FilaProgramacion, type Flujo,
+  camionesDeOdoo, CAMPOS_FLUJO, cambiosDeOdoo, cargaDeHoja, clasificar, horaDecimal, horaDeDecimal, mismoValor, normalizarPlaca, OBLIGATORIOS,
+  SERVICIO_DE_FLUJO, servicioDeHoja, situacion, tamanioDeHoja, type Camion, type CampoOdoo, type DatosOdoo, type FilaProgramacion, type Flujo,
 } from './programacion'
 import {
-  almacenDe, buscarAgencia, cargarListas, cargarVariantes, clientesPorNombre, conductorDe, varianteDe, vehiculoDe, type Ref,
+  almacenDe, buscarAgencia, cargarListas, cargarVariantes, catalogos, clientesPorNombre, conductorDe, varianteDe, vehiculoDe, type Ref,
 } from './programacionOdoo'
-import { TABLA } from './programacionServidor'
+import { FALTA_SQL, TABLA } from './programacionServidor'
 
 type Admin = ReturnType<typeof createAdminClient>
 type Cambios = Partial<DatosOdoo>
@@ -146,8 +147,22 @@ export async function acomodarDia(admin: Admin, placa: string | null, origen: st
 
 /** Si el día todavía no existe, se crea completo: si no, quedaría con una sola fila. */
 export async function asegurarDia(admin: Admin, fecha: string, usuario: string | null) {
-  const { error } = await admin.rpc('programacion_crear_dias', { p_desde: fecha, p_hasta: fecha, p_usuario: usuario })
-  if (error) throw new Error(error.message)
+  await crearDias(admin, fecha, fecha, usuario)
+}
+
+/** Crea los días que falten con los camiones que hay en Odoo. Devuelve cuántas filas creó. */
+export async function crearDias(admin: Admin, desde: string, hasta: string, usuario: string | null): Promise<number> {
+  const base = { p_desde: desde, p_hasta: hasta, p_usuario: usuario }
+  const { data: guardados, error: errorCamiones } = await admin.from('programacion_camiones').select('*')
+  if (errorCamiones) throw new Error(faltaSql(errorCamiones) ? FALTA_SQL : errorCamiones.message)
+  // Si Odoo no responde, la semana se crea igual con los guardados
+  const enOdoo = await catalogos(false).catch((e) => { console.error('Camiones de Odoo:', e instanceof Error ? e.message : e); return null })
+  const placas = enOdoo && camionesDeOdoo(enOdoo, (guardados ?? []) as Camion[]).map((c) => c.placa)
+  let r = await admin.rpc('programacion_crear_dias', { ...base, p_placas: placas?.length ? placas : null })
+  // PGRST202: todavía no se corrió 20261230000001; la función anterior usa los guardados
+  if (r.error?.code === 'PGRST202') r = await admin.rpc('programacion_crear_dias', base)
+  if (r.error) throw new Error(faltaSql(r.error) || r.error.code === 'PGRST202' ? FALTA_SQL : r.error.message)
+  return Number(r.data ?? 0)
 }
 
 /** Guarda en la fila lo que cambió en Odoo. Devuelve los campos que cambiaron, o null si otra persona la tocó en ese momento. */
