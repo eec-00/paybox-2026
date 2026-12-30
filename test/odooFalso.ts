@@ -50,7 +50,7 @@ export function crearOdoo() {
   const cumple = (r: Reg, [campo, op, valor]: [string, string, unknown]) => {
     const crudo = campo === 'sale_line_id.order_id' ? r.sale_order_id : r[campo]
     const v = Array.isArray(crudo) ? crudo[0] : crudo ?? false
-    return op === '=' ? v === valor : op === '!=' ? v !== valor : op === '>=' ? String(v) >= String(valor) : op === '<=' ? !!v && String(v) <= String(valor) : (valor as unknown[]).includes(v)
+    return op === '=' ? v === valor : op === '!=' ? v !== valor : op === '>=' ? String(v) >= String(valor) : op === '>' ? Number(v) > Number(valor) : op === '<=' ? !!v && String(v) <= String(valor) : (valor as unknown[]).includes(v)
   }
   /** Dominio de Odoo en notación prefija: sin operador, es «y» */
   const cumpleDominio = (r: Reg, dominio: unknown[]) => {
@@ -75,7 +75,7 @@ export function crearOdoo() {
 
   function ejecutar(modelo: string, metodo: string, args: unknown[], kwargs: Record<string, unknown>): unknown {
     const tabla = (odoo.tablas[modelo] ??= [])
-    if (metodo === 'fields_get') return { x_studio_agencia: { type: 'many2one', relation: 'x_agencia' } }
+    if (metodo === 'fields_get') return { ...Object.fromEntries(((args[0] ?? []) as string[]).map((c) => [c, { type: 'float' }])), x_studio_agencia: { type: 'many2one', relation: 'x_agencia' } }
     if (metodo === 'search_read') {
       const filas = tabla.filter((r) => cumpleDominio(r, args[0] as unknown[]))
       return filas.slice(0, (kwargs.limit as number) ?? undefined).map(comoOdoo)

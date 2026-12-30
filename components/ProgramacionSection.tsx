@@ -150,6 +150,19 @@ export function ProgramacionSection() {
   const copiaDe = (f: FilaProgramacion) =>
     Object.fromEntries(CAMPOS.filter((c) => c !== 'contenedor' && (c === 'sub_cliente' || !CAMPOS_LIBRES.has(c))).map((c) => [c, f[c]]))
   const eliminar = async (f: FilaProgramacion) => {
+    if (seCambiaEnOdoo(f)) {
+      const ok = await confirmar({
+        title: `¿Eliminar ${f.codigo ?? 'el servicio'}?`, requireText: f.codigo ?? 'ELIMINAR', confirmText: 'Eliminar servicio', destructive: true,
+        description: `${f.placa ?? 'Sin placa'} · ${f.cliente ?? 'sin cliente'}. La orden se cancela en Odoo, y el servicio sale de aquí, de Trailers y de la app del conductor.`,
+      })
+      if (ok) await hacer(async () => {
+        await esperar()
+        const { avisos } = await accion<{ avisos: string[] }>({ accion: 'eliminar', id: f.id, enOdoo: true })
+        toast.success(`${f.codigo ?? 'Servicio'} eliminado y cancelado en Odoo`)
+        for (const a of avisos) toast.warning(a, { duration: 20_000 })
+      })
+      return
+    }
     const ok = situacion(f).tipo === 'vacia' || await confirmar({
       title: '¿Eliminar esta fila?', description: `${f.placa ?? 'Sin placa'} · ${f.cliente ?? 'sin cliente'}. No se puede deshacer.`, confirmText: 'Eliminar', destructive: true,
     })
@@ -323,7 +336,7 @@ export function ProgramacionSection() {
             <DropdownMenuItem onClick={() => agregar(menu.fila, {})}><Plus />Fila vacía debajo</DropdownMenuItem>
             <DropdownMenuItem disabled={estaBloqueada(menu.fila) && !seCambiaEnOdoo(menu.fila)} onClick={() => setParaMover(menu.fila)}><CalendarClock />Cambiar de día…</DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem className="text-destructive" disabled={estaBloqueada(menu.fila) && !menu.fila.odoo_cancelado} onClick={() => eliminar(menu.fila)}><Trash2 />Eliminar fila</DropdownMenuItem>
+            <DropdownMenuItem className="text-destructive" disabled={estaBloqueada(menu.fila) && !seCambiaEnOdoo(menu.fila) && !menu.fila.odoo_cancelado} onClick={() => eliminar(menu.fila)}><Trash2 />{seCambiaEnOdoo(menu.fila) ? 'Eliminar servicio…' : 'Eliminar fila'}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       )}

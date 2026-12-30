@@ -1,6 +1,7 @@
 // Programación semanal: reglas de la hoja REG_OP, lectura del Excel, edición y
 // envío a Odoo (sin duplicar servicios).
 
+import { getHitosForTask } from '@/lib/servicios/hitos'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as XLSX from 'xlsx'
 import { clienteFalso, crearDb, type DbFalsa } from '@/test/supabaseFalso'
@@ -365,6 +366,45 @@ describe('rutas', () => {
       expect(await traer()).toMatchObject([{ cancelada: true }])
       expect((await rutas.editar({ accion: 'eliminar', id: 1 })).status).toBe(200)
       expect(db.tablas[T]).toHaveLength(0)
+    })
+
+    it('eliminar: cancela la orden, archiva la tarea y deja el camión libre', async () => {
+      const eliminar = (extra = {}) => rutas.editar({ accion: 'eliminar', id: 1, enOdoo: true, ...extra })
+      const intacto = () => expect([ordenes()[0].state, tareas()[0].active, db.tablas[T].length]).toEqual(['sale', undefined, 1])
+
+      expect((await eliminar({ enOdoo: undefined })).status).toBe(409)
+      const linea = odoo.tablas['sale.order.line'][0]
+      linea.qty_invoiced = 1
+      expect((await (await eliminar()).json()).error).toContain('facturada')
+      linea.qty_invoiced = 0
+      const hito = getHitosForTask(tareas()[0] as object)[0].field
+      tareas()[0][hito] = 8
+      expect((await (await eliminar()).json()).error).toContain('ya empezó')
+      tareas()[0][hito] = 0
+      odoo.fallar.set('sale.order.action_cancel', { veces: 1 })
+      expect((await (await eliminar()).json()).error).toContain('sigue vigente')
+      intacto()
+
+      const orden = ordenes()[0].name
+      odoo.tablas['project.task'].push({ id: 9999, parent_id: tareas()[0].id, sale_line_id: false })
+      // Se perdió la respuesta, pero Odoo sí la canceló
+      odoo.fallar.set('sale.order.action_cancel', { veces: 1, haceIgual: true })
+      expect(await (await eliminar()).json()).toEqual({ ok: true, avisos: [] })
+      expect(ordenes()).toMatchObject([{ name: orden, state: 'cancel' }])
+      expect(odoo.tablas['project.task'].map((t) => t.active)).toEqual([false, false])
+      expect(db.tablas[T]).toHaveLength(1)
+      expect(db.tablas[T][0]).toMatchObject({ placa: 'AEV931' })
+      expect((db.tablas[T][0] as { id: number }).id).not.toBe(1)
+      expect((db.tablas[T][0] as { codigo?: string }).codigo ?? null).toBeNull()
+      expect(await traer()).toEqual([])
+    })
+
+    it('eliminar: si el camión tiene otro servicio ese día, no agrega fila; si no se puede archivar, avisa', async () => {
+      db.tablas[T].push(completa({ id: 2, codigo: null, envio_estado: 'pendiente' }) as never)
+      odoo.fallar.set('project.task.write', { veces: 1 })
+      const r = await (await rutas.editar({ accion: 'eliminar', id: 1, enOdoo: true })).json()
+      expect(r).toMatchObject({ ok: true, avisos: [expect.stringContaining('Archívala')] })
+      expect(db.tablas[T].map((f) => (f as { id: number }).id)).toEqual([2])
     })
 
     it('filas de la hoja: se enlazan por código; si está en dos días, solo la del día del servicio', async () => {
