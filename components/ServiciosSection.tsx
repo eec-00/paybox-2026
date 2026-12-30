@@ -956,6 +956,13 @@ export function ServiciosSection() {
               )}
             </Button>
 
+            <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
+              <Link href="/servicios/programacion" aria-label="Programación semanal" title="Programar los servicios de la semana y enviarlos a Odoo">
+                <CalendarRange className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Programación semanal</span>
+              </Link>
+            </Button>
+
             <Button aria-label="Marcas por revisar"
               variant="outline"
               size="sm"

@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Landmark,
   CalendarClock,
+  CalendarRange,
   Briefcase,
   Fingerprint,
   Timer,
@@ -192,6 +193,15 @@ export function Sidebar({
           label: 'Trailers',
           icon: Truck,
           description: 'Gestión de trailers',
+          adminOnly: false,
+        },
+        {
+          type: 'item',
+          id: 'servicios-programacion',
+          href: '/servicios/programacion',
+          label: 'Programación semanal',
+          icon: CalendarRange,
+          description: 'Servicios por camión y envío a Odoo',
           adminOnly: false,
         },
         {
