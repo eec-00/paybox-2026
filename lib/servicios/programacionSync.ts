@@ -14,6 +14,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { odooAuth, odooCall } from '@/lib/odoo'
+import { ALL_HITO_FIELDS, getHitosForTask, TIPO_FIELDS } from './hitos'
 import { faltaSql } from './marcas'
 import {
   camionesDeOdoo, CAMPOS_FLUJO, cambiosDeOdoo, cargaDeHoja, clasificar, horaDecimal, horaDeDecimal, mismoValor, normalizarPlaca, OBLIGATORIOS,
@@ -288,6 +289,66 @@ export async function actualizar(id: number, pedidos: Cambios, usuario: string):
   if (errorGuardar) throw new Error(errorGuardar.message)
   if (pedidos.fecha && pedidos.fecha !== traido.fila.fecha) await acomodarDia(admin, nueva.placa, traido.fila.fecha, pedidos.fecha)
   return { ok: true, avisos }
+}
+
+/**
+ * Elimina un servicio ya enviado: cancela su orden en Odoo, archiva su tarea
+ * (así sale de Trailers y de la app del conductor) y quita la fila. En Odoo no
+ * se borra nada: desde allá se puede recuperar.
+ */
+export async function eliminarEnviado(f: FilaProgramacion, usuario: string): Promise<ResultadoCambio> {
+  const admin = createAdminClient()
+  const uid = await odooAuth()
+  const o = (await leer(uid, [f])).get(f.id)
+  if (!o) return { ok: false, error: `No se encontró ${f.codigo} en Odoo` }
+  if ((await repetidas(admin, [f], new Map([[f.id, o]]))).has(f.id)) {
+    return { ok: false, error: `${f.codigo} está en dos filas. Elimínalo en la del ${o.datos.fecha?.split('-').reverse().join('/') ?? 'día del servicio'}` }
+  }
+  const { name, id: ordenId } = o.orden
+  const facturadas = await odooCall<{ id: number }[]>(uid, 'sale.order.line', 'search_read', [[['order_id', '=', ordenId], ['qty_invoiced', '>', 0]]], { fields: ['id'] })
+  if (facturadas.length) return { ok: false, error: `${name} ya está facturada: tiene que verlo facturación en Odoo` }
+  if (o.tarea.stage_id && /finaliz|factur/i.test(o.tarea.stage_id[1])) return { ok: false, error: `${name} ya terminó (${o.tarea.stage_id[1]}): no se puede eliminar` }
+  if (await empezado(uid, o.tarea.id)) return { ok: false, error: `El conductor ya empezó ${name}. Si igual hay que eliminarlo, usa primero «Reiniciar servicio» en Trailers` }
+
+  const avisos: string[] = []
+  if (o.orden.state !== 'cancel') {
+    const estado = async () => (await odooCall<{ state: string }[]>(uid, 'sale.order', 'read', [[ordenId]], { fields: ['state'] }))[0]?.state
+    let fallo = 'Odoo no dejó cancelar la orden'
+    try {
+      await odooCall(uid, 'sale.order', 'action_cancel', [[ordenId]], { context: { disable_cancel_warning: true } })
+    } catch (e) { fallo = mensaje(e) }
+    // Vale lo que quedó en Odoo: pudo cancelarse aunque se perdiera la respuesta
+    if (await estado() !== 'cancel') return { ok: false, error: `${fallo}. ${name} sigue vigente` }
+  }
+  try {
+    const subtareas = await odooCall<{ id: number }[]>(uid, 'project.task', 'search_read', [[['parent_id', '=', o.tarea.id]]], { fields: ['id'] })
+    await odooCall(uid, 'project.task', 'write', [[o.tarea.id, ...subtareas.map((t) => t.id)], { active: false }])
+  } catch (e) {
+    console.error(`${name}: no se pudo archivar la tarea:`, mensaje(e))
+    avisos.push(`${name} quedó cancelado, pero su tarea sigue visible en Trailers y para el conductor. Archívala en Odoo`)
+  }
+
+  const { error } = await admin.from(TABLA).delete().eq('id', f.id)
+  if (error) throw new Error(`${name} ya se canceló en Odoo, pero la fila no se pudo quitar: ${error.message}`)
+  if (f.placa) await dejarLibre(admin, f, usuario)
+  return { ok: true, avisos }
+}
+
+/** ¿El conductor ya marcó algún hito? */
+async function empezado(uid: number, tareaId: number): Promise<boolean> {
+  const campos = Object.keys(await odooCall<Record<string, unknown>>(uid, 'project.task', 'fields_get', [[...TIPO_FIELDS, ...ALL_HITO_FIELDS]], { attributes: ['type'] }))
+  const [tarea] = await odooCall<Record<string, unknown>[]>(uid, 'project.task', 'read', [[tareaId]], { fields: campos })
+  return !!tarea && getHitosForTask(tarea).some((h) => Number(tarea[h.field]) > 0)
+}
+
+/** Si era lo único de ese camión en el día, el camión vuelve a quedar libre en su lugar. */
+async function dejarLibre(admin: Admin, f: FilaProgramacion, usuario: string) {
+  const { data: otras, error } = await admin.from(TABLA).select('id').eq('fecha', f.fecha).eq('placa', f.placa!).limit(1)
+  if (error || otras?.length) return
+  const { data: camion } = await admin.from('programacion_camiones').select('conductor').eq('placa', f.placa!).maybeSingle()
+  // Fila nueva y no la misma: la orden cancelada quedó marcada con el número de la anterior
+  const { error: e } = await admin.from(TABLA).insert({ fecha: f.fecha, orden: f.orden, placa: f.placa, conductor: camion?.conductor ?? f.conductor, updated_by: usuario })
+  if (e) console.error(`No se pudo dejar libre ${f.placa}:`, e.message)
 }
 
 /** Escribe en Odoo solo lo que cambia. Devuelve qué lo impide; en ese caso no escribió nada. */

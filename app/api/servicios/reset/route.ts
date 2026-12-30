@@ -1,19 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { ALL_HITO_FIELDS, TIPO_SERVICIO_BOOL_FIELDS, getHitosForTask } from '@/lib/servicios/hitos'
+import { ALL_HITO_FIELDS, getHitosForTask, TIPO_FIELDS } from '@/lib/servicios/hitos'
 
 
 
 import { odooAuth, odooCall } from '@/lib/odoo'
 import { puedeEditarServicios, puedeVerServicios, SIN_PERMISO_EDITAR } from '@/lib/servicios/permisos'
-// Campos necesarios para detectar el tipo de servicio y saber qué hitos tiene.
-const TIPO_FIELDS = [
-  'x_studio_almacen_de_devolucion',
-  'x_studio_modalidad_de_devolucion',
-  'x_studio_modalidad_de_retiro',
-  ...TIPO_SERVICIO_BOOL_FIELDS,
-]
 
 export async function POST(request: NextRequest) {
   try {

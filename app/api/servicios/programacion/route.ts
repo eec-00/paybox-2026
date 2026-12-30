@@ -2,10 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { faltaSql } from '@/lib/servicios/marcas'
 import {
-  CAMPOS, CAMPOS_LIBRES, COLOR_VALIDO, estaBloqueada, limpiarValor, MAX_CAMBIOS, normalizarPlaca,
+  CAMPOS, CAMPOS_LIBRES, COLOR_VALIDO, estaBloqueada, limpiarValor, MAX_CAMBIOS, normalizarPlaca, seCambiaEnOdoo,
   type Campo, type FilaProgramacion,
 } from '@/lib/servicios/programacion'
-import { acomodarDia, asegurarDia, crearDias } from '@/lib/servicios/programacionSync'
+import { acomodarDia, asegurarDia, crearDias, eliminarEnviado } from '@/lib/servicios/programacionSync'
 import { error400, error500, esFecha, esId, exigirServicios, FALTA_SQL, TABLA } from '@/lib/servicios/programacionServidor'
 
 type Admin = ReturnType<typeof createAdminClient>
@@ -97,7 +97,13 @@ export async function POST(request: NextRequest) {
         const { data: fila, error } = await admin.from(TABLA).select('*').eq('id', body.id).maybeSingle()
         revisarError(error)
         if (!fila) return NextResponse.json({ ok: true })
-        if (estaBloqueada(fila as FilaProgramacion) && !fila.odoo_cancelado) return NextResponse.json({ error: 'Ya está en Odoo: no se puede eliminar desde aquí' }, { status: 409 })
+        if (seCambiaEnOdoo(fila as FilaProgramacion)) {
+          // La pantalla tiene que saber que también se cancela en Odoo
+          if (body.enOdoo !== true) return NextResponse.json({ error: 'Este servicio ya está en Odoo. Actualiza la página y vuelve a intentarlo' }, { status: 409 })
+          const r = await eliminarEnviado(fila as FilaProgramacion, usuario)
+          return r.ok ? NextResponse.json(r) : NextResponse.json({ error: r.error }, { status: 409 })
+        }
+        if (estaBloqueada(fila as FilaProgramacion) && !fila.odoo_cancelado) return NextResponse.json({ error: 'Se quedó a medio enviar: vuelve a enviarla y después elimínala' }, { status: 409 })
         const { data: borrada, error: errorBorrar } = await admin.from(TABLA).delete()
           .eq('id', body.id).eq('updated_at', fila.updated_at).select('id').maybeSingle()
         revisarError(errorBorrar)

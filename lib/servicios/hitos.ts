@@ -352,3 +352,11 @@ export const ALL_HITO_FIELDS: string[] = Array.from(
     CONTENEDOR_DEJADO_COCHERA.field,
   ])
 )
+
+/** Campos necesarios para detectar el tipo de servicio y saber qué hitos tiene. */
+export const TIPO_FIELDS: string[] = [
+  'x_studio_almacen_de_devolucion',
+  'x_studio_modalidad_de_devolucion',
+  'x_studio_modalidad_de_retiro',
+  ...TIPO_SERVICIO_BOOL_FIELDS,
+]
