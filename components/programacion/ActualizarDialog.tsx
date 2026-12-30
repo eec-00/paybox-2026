@@ -15,6 +15,9 @@ import { Nota } from './EnviarDialog'
 
 const mostrar = (c: CampoOdoo, v: string | null | undefined) => (!v ? 'vacío' : c === 'fecha' ? fechaCorta(v) : v)
 
+/** Definen el producto de la orden, y Odoo no deja cambiarlo si está confirmada */
+const REABREN = new Set<CampoOdoo>(['tipo_servicio', 'tamanio', 'tipo_carga', 'destino'])
+
 /** Confirma los cambios en servicios ya enviados y los aplica también en Odoo. */
 export function ActualizarDialog({ cambios, onClose }: { cambios: CambioOdoo[]; onClose: () => void }) {
   // Se puede dejar fuera un dato puntual, como el conductor que vino con la placa
@@ -34,7 +37,7 @@ export function ActualizarDialog({ cambios, onClose }: { cambios: CambioOdoo[]; 
       try {
         r = await cambiarEnOdoo(c.fila.id, Object.fromEntries(elegidos(c).map((k) => [k, c.campos[k] ?? null])))
       } catch (e) {
-        r = { ok: false, error: `${mensajeDe(e)}. Si alcanzó a cambiar algo en Odoo, se verá en la tabla en un momento` }
+        r = { ok: false, error: `${mensajeDe(e).replace(/\.+$/, '')}. Si alcanzó a cambiar algo en Odoo, se verá en la tabla en un momento` }
       }
       if (!r.ok || r.avisos.length) limpio = false
       setResultados((p) => new Map(p).set(c.fila.id, r))
@@ -82,6 +85,9 @@ export function ActualizarDialog({ cambios, onClose }: { cambios: CambioOdoo[]; 
                     </label>
                   )
                 })}
+                {!r && elegidos(c).some((k) => REABREN.has(k)) && (
+                  <p className="text-xs text-muted-foreground">Si cambia el tipo de servicio o la zona, la orden se reabre y se vuelve a confirmar en Odoo. Conserva su código. Tarda unos segundos.</p>
+                )}
                 {r && r !== 'enviando' && (r.ok ? r.avisos.map((a) => <Nota key={a} tono="ojo">{a}</Nota>) : <Nota tono="mal">{r.error}</Nota>)}
               </li>
             )

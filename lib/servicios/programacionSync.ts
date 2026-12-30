@@ -284,7 +284,7 @@ export async function actualizar(id: number, pedidos: Cambios, usuario: string):
   }
   if (pedidos.fecha && pedidos.fecha !== traido.fila.fecha) await asegurarDia(admin, pedidos.fecha, usuario)
   const { error: errorGuardar } = await admin.from(TABLA)
-    .update({ ...pedidos, odoo_datos: { ...traido.fila.odoo_datos, ...ahora!.datos }, updated_at: new Date().toISOString(), updated_by: usuario }).eq('id', id)
+    .update({ ...pedidos, odoo_cancelado: false, odoo_datos: { ...traido.fila.odoo_datos, ...ahora!.datos }, updated_at: new Date().toISOString(), updated_by: usuario }).eq('id', id)
   if (errorGuardar) throw new Error(errorGuardar.message)
   if (pedidos.fecha && pedidos.fecha !== traido.fila.fecha) await acomodarDia(admin, nueva.placa, traido.fila.fecha, pedidos.fecha)
   return { ok: true, avisos }
@@ -363,7 +363,12 @@ async function escribir(uid: number, o: EnOdoo, f: FilaProgramacion, cambian: Se
 
   // La orden va primero: es la que Odoo puede rechazar (bloqueada, facturada)
   if (Object.keys(orden).length) await odooCall(uid, 'sale.order', 'write', [[o.orden.id], orden])
-  if (varianteId) await odooCall(uid, 'sale.order.line', 'write', [[o.linea!.id], { product_id: varianteId }])
+  if (varianteId) {
+    // Lo que se haya movido al reabrir vuelve a su valor; lo pedido manda
+    const { restaurar, repetida } = await cambiarProducto(uid, o, varianteId)
+    for (const [campo, valor] of Object.entries(restaurar)) if (!(campo in tarea)) tarea[campo] = valor
+    if (repetida) avisos.push(`Odoo creó otra tarea para ${o.orden.name} al volver a confirmarla. Elimina la repetida en Odoo`)
+  }
   if (Object.keys(tarea).length) await odooCall(uid, 'project.task', 'write', [[o.tarea.id], tarea])
   if (Object.keys(extrasOrden).length) {
     // Copia de lo que ya está en la tarea, que es la que se usa: si la orden no la acepta, no se frena el cambio
@@ -372,4 +377,67 @@ async function escribir(uid: number, o: EnOdoo, f: FilaProgramacion, cambian: Se
     }
   }
   return null
+}
+
+const mensaje = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\.+$/, '')
+
+/**
+ * Cambia el producto de la línea. Odoo no lo permite en un servicio confirmado,
+ * así que se hace como a mano: cancelar, pasar a borrador, cambiar y volver a
+ * confirmar. La orden conserva su código, y la línea, su tarea.
+ *
+ * Devuelve los datos de la tarea que alguna automatización de Odoo movió en el
+ * camino (por ejemplo, la etapa a «Cancelado»), con el valor que tenían.
+ */
+async function cambiarProducto(uid: number, o: EnOdoo, varianteId: number): Promise<{ restaurar: Record<string, unknown>; repetida: boolean }> {
+  const ids = [o.orden.id]
+  const escribirProducto = () => odooCall(uid, 'sale.order.line', 'write', [[o.linea!.id], { product_id: varianteId }])
+  const estado = async () => (await odooCall<{ state: string }[]>(uid, 'sale.order', 'read', [ids], { fields: ['state'] }))[0]?.state
+  const confirmada = (s: string | undefined) => s === 'sale' || s === 'done'
+
+  const [linea] = await odooCall<{ product_updatable?: boolean }[]>(uid, 'sale.order.line', 'read', [[o.linea!.id]], { fields: ['product_updatable'] })
+  if (linea?.product_updatable) {
+    await escribirProducto()
+    return { restaurar: {}, repetida: false }
+  }
+
+  try {
+    // Sin ese contexto, Odoo abre una ventana de confirmación en vez de cancelar
+    await odooCall(uid, 'sale.order', 'action_cancel', [ids], { context: { disable_cancel_warning: true } })
+    if (await estado() !== 'cancel') throw new Error('Odoo no dejó reabrir la orden')
+    await odooCall(uid, 'sale.order', 'action_draft', [ids])
+    await escribirProducto()
+    await odooCall(uid, 'sale.order', 'action_confirm', [ids])
+    if (!confirmada(await estado())) throw new Error('Odoo no volvió a confirmar la orden')
+  } catch (e) {
+    // Que nunca quede cancelada o en borrador por un cambio que falló a la mitad
+    let quedo: string | undefined
+    try {
+      quedo = await estado()
+      if (quedo === 'cancel') await odooCall(uid, 'sale.order', 'action_draft', [ids])
+      if (!confirmada(quedo)) await odooCall(uid, 'sale.order', 'action_confirm', [ids])
+      quedo = await estado()
+      const { restaurar } = await movidos(uid, o)
+      if (Object.keys(restaurar).length) await odooCall(uid, 'project.task', 'write', [[o.tarea.id], restaurar])
+    } catch (e2) {
+      console.error(`${o.orden.name}: no se pudo dejar como estaba:`, mensaje(e2))
+    }
+    throw new Error(confirmada(quedo)
+      ? `${mensaje(e)}. ${o.orden.name} sigue confirmada en Odoo`
+      : `${mensaje(e)}. OJO: ${o.orden.name} quedó sin confirmar en Odoo; ábrela allá y confírmala`)
+  }
+  return movidos(uid, o)
+}
+
+/** Qué cambió en la tarea respecto de como estaba, y si la orden terminó con más de una. */
+async function movidos(uid: number, o: EnOdoo): Promise<{ restaurar: Record<string, unknown>; repetida: boolean }> {
+  const tareas = await odooCall<Tarea[]>(uid, 'project.task', 'search_read',
+    [['|', ['id', '=', o.tarea.id], '&', ['sale_line_id', '=', o.linea!.id], ['parent_id', '=', false]]], { fields: CAMPOS_TAREA, context: { active_test: false } })
+  const ahora = tareas.find((t) => t.id === o.tarea.id)
+  if (!ahora) throw new Error('La tarea del servicio ya no está en Odoo')
+  const crudo = (v: unknown) => (Array.isArray(v) ? v[0] : v) ?? false
+  return {
+    restaurar: Object.fromEntries(CAMPOS_TAREA.filter((c) => crudo(ahora[c]) !== crudo(o.tarea[c])).map((c) => [c, crudo(o.tarea[c])])),
+    repetida: tareas.length > 1,
+  }
 }
