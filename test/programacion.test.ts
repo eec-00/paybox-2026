@@ -267,6 +267,36 @@ describe('rutas', () => {
       expect(await traer()).toEqual([])
     })
 
+    it('para cambiar el producto reabre la orden: mismo código, misma tarea y en su etapa', async () => {
+      const [orden, tarea] = [ordenes()[0].name, tareas()[0].id]
+      tareas()[0].stage_id = [3, 'En ruta']
+      expect(await cambiar({ tipo_servicio: 'TRASLADO' })).toMatchObject({ ok: true })
+      expect(ordenes()).toMatchObject([{ name: orden, state: 'sale' }])
+      expect(tareas()).toMatchObject([{ id: tarea, stage_id: 3, x_studio_es_itk: true, x_studio_es_import: false }])
+      expect(guardada()).toMatchObject({ codigo: orden, tipo_servicio: 'TRASLADO', odoo_cancelado: false })
+      tareas()[0].stage_id = [3, 'En ruta']
+      expect(await traer()).toEqual([])
+    })
+
+    it('si falla al reabrir, la orden vuelve a quedar confirmada como estaba', async () => {
+      for (const [clave, haceIgual] of [
+        ['sale.order.action_cancel', false], ['sale.order.action_cancel', true], ['sale.order.action_draft', false], ['sale.order.action_draft', true], ['sale.order.action_confirm', false], ['sale.order.line.write', false],
+      ] as const) {
+        tareas()[0].stage_id = [3, 'En ruta']
+        odoo.fallar.set(clave, { veces: 1, haceIgual })
+        const r = await rutas.odoo({ id: 1, campos: { tamanio: guardada().tamanio === '40' ? '20' : '40' } })
+        expect(r.status, clave).toBe(500)
+        expect((await r.json()).error, clave).toContain('sigue confirmada')
+        expect([ordenes()[0].state, tareas().length], clave).toEqual(['sale', 1])
+        expect([3, '3,En ruta'], clave).toContain(typeof tareas()[0].stage_id === 'number' ? tareas()[0].stage_id : String(tareas()[0].stage_id))
+        tareas()[0].stage_id = [3, 'En ruta']
+        await traer()
+        expect(situacion(guardada()).tipo).toBe('enviada')
+      }
+      odoo.fallar.set('sale.order.action_confirm', { veces: 9 })
+      expect((await (await rutas.odoo({ id: 1, campos: { tipo_servicio: 'DESPACHO' } })).json()).error).toContain('quedó sin confirmar')
+    })
+
     it('facturada: no cambia cliente ni producto, pero sí lo demás', async () => {
       odoo.tablas['sale.order.line'][0].qty_invoiced = 1
       for (const campos of [{ cliente: 'E & M S.R.L' }, { destino: 'E & M, Ate' }]) {

@@ -90,15 +90,30 @@ export function crearOdoo() {
     }
     if (metodo === 'write') {
       const [ids, vals] = args as [number[], Record<string, unknown>]
+      if (modelo === 'sale.order.line' && 'product_id' in vals && tabla.some((l) => ids.includes(l.id) && odoo.tablas['sale.order'].find((o) => o.id === l.order_id)?.state === 'sale')) {
+        throw new Error('No puede modificar el producto de esta línea de la orden.')
+      }
       const M2O: Record<string, string> = { x_studio_placa: 'fleet.vehicle', x_studio_almacen_de_retiro: 'res.partner', x_studio_almacen_de_destino: 'res.partner', x_studio_placa_carreta: 'fleet.vehicle', x_studio_conductor: 'hr.employee' }
       for (const r of tabla.filter((x) => ids.includes(x.id))) {
         for (const [k, v] of Object.entries(vals)) r[k] = M2O[k] ? nombre(M2O[k], v) : v
       }
       return true
     }
+    if (metodo === 'action_cancel' || metodo === 'action_draft') {
+      for (const o of tabla.filter((x) => (args[0] as number[]).includes(x.id))) {
+        if (metodo === 'action_draft') { if (o.state === 'cancel') o.state = 'draft'; continue }
+        if (!(kwargs.context as { disable_cancel_warning?: boolean })?.disable_cancel_warning) return { type: 'ir.actions.act_window' }
+        o.state = 'cancel'
+        // Como una automatización que mueve la tarea al cancelar la orden
+        for (const t of odoo.tablas['project.task']) if (t.sale_order_id === o.id) t.stage_id = [2, 'Cancelado']
+      }
+      return true
+    }
     if (metodo === 'action_confirm') {
       for (const o of tabla.filter((x) => (args[0] as number[]).includes(x.id))) {
         o.state = 'sale'
+        // Al volver a confirmar, la línea ya tiene su tarea
+        if (odoo.tablas['project.task'].some((t) => t.sale_order_id === o.id)) continue
         odoo.tablas['project.task'].push({ id: ++id, name: `${o.name} - Servicio`, sale_order_id: o.id, sale_line_id: odoo.tablas['sale.order.line'].find((l) => l.order_id === o.id)?.id ?? false, stage_id: [1, 'Programado'], parent_id: false, ...Object.fromEntries(FLUJOS.map((f) => [f, false])) })
       }
       return true
