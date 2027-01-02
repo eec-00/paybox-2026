@@ -5,9 +5,14 @@ const ESPERA_TRAS_RECHAZO = 10 * 60_000
 
 interface Credenciales { clientId: string; clientSecret: string; usuario: string; clave: string }
 
+const VARIABLES = ['SUNAT_RUC', 'SUNAT_CLIENT_ID', 'SUNAT_CLIENT_SECRET', 'SUNAT_SOL_USER', 'SUNAT_SOL_PASSWORD'] as const
+
+/** Nombres (nunca valores) de las variables que faltan en Netlify */
+export const variablesFaltantes = (): string[] => VARIABLES.filter((v) => !process.env[v]?.trim())
+
 function credenciales(): Credenciales | null {
-  const { SUNAT_CLIENT_ID, SUNAT_CLIENT_SECRET, SUNAT_RUC, SUNAT_SOL_USER, SUNAT_SOL_PASSWORD } = process.env
-  if (!SUNAT_CLIENT_ID || !SUNAT_CLIENT_SECRET || !SUNAT_RUC || !SUNAT_SOL_USER || !SUNAT_SOL_PASSWORD) return null
+  if (variablesFaltantes().length) return null
+  const [SUNAT_RUC, SUNAT_CLIENT_ID, SUNAT_CLIENT_SECRET, SUNAT_SOL_USER, SUNAT_SOL_PASSWORD] = VARIABLES.map((v) => process.env[v]!)
   const usuario = SUNAT_SOL_USER.trim()
   return {
     clientId: SUNAT_CLIENT_ID.trim(),
@@ -55,7 +60,7 @@ async function pedir(c: Credenciales): Promise<TokenNuevo> {
 
 export async function pedirTokenSunat(): Promise<TokenNuevo> {
   const c = credenciales()
-  if (!c) throw new Error('Faltan las credenciales de SUNAT en Netlify.')
+  if (!c) throw new Error(`Falta en Netlify: ${variablesFaltantes().join(', ')}.`)
   if (rechazo && Date.now() < rechazo.hasta) throw new Error(rechazo.mensaje)
   enCurso ??= pedir(c).finally(() => { enCurso = null })
   return enCurso

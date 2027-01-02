@@ -70,6 +70,13 @@ describe('sunatFetch', () => {
 })
 
 describe('probar conexión', () => {
+  it('dice qué variables faltan, sin mostrar valores', async () => {
+    vi.stubEnv('SUNAT_SOL_USER', '')
+    vi.stubEnv('SUNAT_SOL_PASSWORD', ' ')
+    fila = null
+    const { GET } = await import('@/app/api/sunat/token/route')
+    expect(await (await GET()).json()).toEqual({ active: false, automatico: false, faltan: ['SUNAT_SOL_USER', 'SUNAT_SOL_PASSWORD'] })
+  })
   it('si la lista no acepta el token, lo dice y no pisa el guardado', async () => {
     fila = guardado('pegado', 30)
     responder = (url) => url.includes('/oauth2/token/') ? json({ access_token: 'nuevo' }) : json({}, 403)

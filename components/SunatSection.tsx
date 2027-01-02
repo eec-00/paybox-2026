@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { toast } from 'sonner'
 import { hoyLima } from '@/lib/fechas'
 
-interface TokenStatus { active: boolean; automatico?: boolean; minutes_left?: number; updated_at?: string }
+interface TokenStatus { active: boolean; automatico?: boolean; faltan?: string[]; minutes_left?: number; updated_at?: string }
 interface QueryResult { ok: boolean; status: number; data: unknown }
 interface GreDetalle {
   serie: string; fecEmision: string; fecTraslado: string; motivo: string
@@ -352,7 +352,7 @@ export function SunatSection() {
           <CardDescription>
             {tokenStatus?.automatico
               ? 'PayBox entra a SUNAT con las credenciales de la empresa y renueva el token solo. No hay que pegar nada.'
-              : 'Para que PayBox saque el token solo, faltan las credenciales de la empresa en Netlify: SUNAT_CLIENT_ID, SUNAT_CLIENT_SECRET, SUNAT_SOL_USER y SUNAT_SOL_PASSWORD.'}
+              : tokenStatus && `Para que PayBox saque el token solo, falta cargar en Netlify: ${tokenStatus.faltan?.join(', ')}.`}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
