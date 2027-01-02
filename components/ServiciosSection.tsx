@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   RefreshCw, Search, XCircle, Truck, Pencil, Info, CornerDownRight, RotateCcw, Loader2, CheckCircle2,
-  Columns, Filter, ArrowUp, ArrowDown, ArrowUpDown, Download, FileSpreadsheet, CalendarRange, SlidersHorizontal, AlertTriangle, FileText, History, ClipboardCheck, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal,
+  Columns, Filter, ArrowUp, ArrowDown, ArrowUpDown, Download, FileSpreadsheet, CalendarRange, SlidersHorizontal, AlertTriangle, FileText, History, ClipboardCheck, ChevronDown, MoreHorizontal,
 } from 'lucide-react'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -542,8 +542,6 @@ export function ServiciosSection() {
   const [customExportOpen, setCustomExportOpen] = useState(false)
   const [resumenOpen, setResumenOpen] = useState(false)
   const [marcasOpen, setMarcasOpen] = useState(false)
-  // Menú «Otras funciones»: muestra la lista de columnas en lugar de las opciones
-  const [eligiendoColumnas, setEligiendoColumnas] = useState(false)
 
   const openExportDialog = (formatKey: ExportClientFormat) => {
     setExportRangeMode('hoy')
@@ -1032,12 +1030,43 @@ export function ServiciosSection() {
               </DropdownMenuContent>
             </DropdownMenu>
 
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" className="h-8 gap-1.5" aria-label="Columnas" title="Mostrar u ocultar columnas de la tabla">
+                  <Columns className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Columnas</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-h-[70vh] overflow-y-auto">
+                <DropdownMenuLabel>Mostrar/ocultar columnas</DropdownMenuLabel>
+                <DropdownMenuItem
+                  onSelect={(e) => { e.preventDefault(); setHiddenColumns(new Set()) }}
+                  disabled={hiddenColumns.size === 0}
+                  className="pl-8"
+                >
+                  Mostrar todas
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {columnas.map((c) => (
+                  <DropdownMenuCheckboxItem
+                    key={c.key}
+                    checked={!hiddenColumns.has(c.key)}
+                    onSelect={(e) => e.preventDefault()}
+                    onCheckedChange={() => toggleColumn(c.key)}
+                  >
+                    {c.label}
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
             <Button variant="outline" size="sm" onClick={fetchData} disabled={refrescando} className="h-8 gap-1.5">
               <RefreshCw className={`h-3.5 w-3.5 ${refrescando ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Actualizar</span>
             </Button>
 
-            <DropdownMenu onOpenChange={(o) => { if (o) setEligiendoColumnas(false) }}>
+            <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm" className="h-8 gap-1.5" aria-label="Otras funciones">
                   <MoreHorizontal className="h-3.5 w-3.5" />
@@ -1045,49 +1074,15 @@ export function ServiciosSection() {
                   <ChevronDown className="h-3.5 w-3.5 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="max-h-[70vh] overflow-y-auto">
-                {eligiendoColumnas ? (
-                  <>
-                    <DropdownMenuItem onSelect={(e) => { e.preventDefault(); setEligiendoColumnas(false) }} className="gap-2 font-medium">
-                      <ChevronLeft className="h-3.5 w-3.5" />
-                      Volver
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={(e) => { e.preventDefault(); setHiddenColumns(new Set()) }}
-                      disabled={hiddenColumns.size === 0}
-                      className="pl-8"
-                    >
-                      Mostrar todas
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    {columnas.map((c) => (
-                      <DropdownMenuCheckboxItem
-                        key={c.key}
-                        checked={!hiddenColumns.has(c.key)}
-                        onSelect={(e) => e.preventDefault()}
-                        onCheckedChange={() => toggleColumn(c.key)}
-                      >
-                        {c.label}
-                      </DropdownMenuCheckboxItem>
-                    ))}
-                  </>
-                ) : (
-                  <>
-                    <DropdownMenuItem
-                      onClick={() => setMarcasOpen(true)}
-                      className="gap-2"
-                      title="Marcas de los conductores que no se guardaron, se saltaron, se hicieron muy seguidas o lejos del lugar"
-                    >
-                      <ClipboardCheck className="h-3.5 w-3.5" />
-                      Marcas por revisar
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={(e) => { e.preventDefault(); setEligiendoColumnas(true) }} className="gap-2">
-                      <Columns className="h-3.5 w-3.5" />
-                      Mostrar/ocultar columnas
-                      <ChevronRight className="ml-auto h-3.5 w-3.5" />
-                    </DropdownMenuItem>
-                  </>
-                )}
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onClick={() => setMarcasOpen(true)}
+                  className="gap-2"
+                  title="Marcas de los conductores que no se guardaron, se saltaron, se hicieron muy seguidas o lejos del lugar"
+                >
+                  <ClipboardCheck className="h-3.5 w-3.5" />
+                  Marcas por revisar
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </>
