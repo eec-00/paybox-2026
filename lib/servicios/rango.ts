@@ -1,7 +1,7 @@
 // Ventana por defecto de servicios que se bajan de Odoo. El proyecto ya pasa
 // las 2500 tareas y crece cada día: bajar todo en cada carga de Trailers y
 // Sobrecostos es lento. Lo más antiguo queda a un clic con
-// "Ver histórico".
+// "Todo el historial".
 export const DIAS_RECIENTES = 45
 
 /** Fecha (YYYY-MM-DD, hora local) de hace `dias` días — el corte de la ventana. */

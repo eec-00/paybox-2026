@@ -112,7 +112,7 @@ export function ServiciosResumenDialog({ open, onOpenChange, tasks, progresoMap,
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FileText className="h-4 w-4" />
-            Exportar resumen
+            Resumen de conductores
           </DialogTitle>
           <DialogDescription>
             Reporte en PDF del cumplimiento de los conductores: servicios hechos en la app vs. Odoo, hitos, fotos y detalle por conductor.

@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   RefreshCw, Search, XCircle, Truck, Pencil, Info, CornerDownRight, RotateCcw, Loader2, CheckCircle2,
-  Columns, Filter, ArrowUp, ArrowDown, ArrowUpDown, Download, FileSpreadsheet, CalendarRange, SlidersHorizontal, AlertTriangle, FileText, History, ClipboardCheck,
+  Columns, Filter, ArrowUp, ArrowDown, ArrowUpDown, Download, FileSpreadsheet, CalendarRange, SlidersHorizontal, AlertTriangle, FileText, History, ClipboardCheck, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal,
 } from 'lucide-react'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -542,6 +542,8 @@ export function ServiciosSection() {
   const [customExportOpen, setCustomExportOpen] = useState(false)
   const [resumenOpen, setResumenOpen] = useState(false)
   const [marcasOpen, setMarcasOpen] = useState(false)
+  // Menú «Otras funciones»: muestra la lista de columnas en lugar de las opciones
+  const [eligiendoColumnas, setEligiendoColumnas] = useState(false)
 
   const openExportDialog = (formatKey: ExportClientFormat) => {
     setExportRangeMode('hoy')
@@ -950,7 +952,32 @@ export function ServiciosSection() {
       <PageHeader
         icon={Truck}
         title="Servicios de Transporte"
-        description={<>{historico ? 'Histórico completo' : `Últimos ${DIAS_RECIENTES} días`} · {loading ? '...' : `${sorted.length} de ${tasks.length} registros`}</>}
+        description={
+          // Qué período se está viendo: las dos opciones a la vista y la activa resaltada
+          <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span role="group" aria-label="Período de los servicios" className="inline-flex rounded-lg border bg-background p-0.5 shadow-xs">
+              {[
+                { todo: false, label: `Últimos ${DIAS_RECIENTES} días`, title: `Solo los servicios de los últimos ${DIAS_RECIENTES} días (carga rápido)` },
+                { todo: true, label: 'Todo el historial', title: 'Incluye también los servicios más antiguos (tarda más en cargar)' },
+              ].map((o) => (
+                <button
+                  key={o.label}
+                  type="button"
+                  aria-pressed={historico === o.todo}
+                  title={o.title}
+                  onClick={() => { if (historico !== o.todo) { setHistorico(o.todo); setPage(1) } }}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
+                    historico === o.todo ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                  }`}
+                >
+                  {o.todo ? <History className="h-3.5 w-3.5" /> : <CalendarRange className="h-3.5 w-3.5" />}
+                  {o.label}
+                </button>
+              ))}
+            </span>
+            <span>{loading ? 'Cargando…' : `${sorted.length} de ${tasks.length} servicios`}</span>
+          </span>
+        }
         actions={
           <>
             {/* Móvil: botón para mostrar/ocultar los filtros */}
@@ -976,103 +1003,93 @@ export function ServiciosSection() {
               </Link>
             </Button>
 
-            <Button aria-label="Marcas por revisar"
-              variant="outline"
-              size="sm"
-              className="h-8 gap-1.5"
-              onClick={() => setMarcasOpen(true)}
-              title="Marcas de los conductores que no se guardaron, se saltaron, se hicieron muy seguidas o lejos del lugar"
-            >
-              <ClipboardCheck className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Marcas por revisar</span>
-            </Button>
-
-            <Button aria-label="Exportar resumen"
-              variant="outline"
-              size="sm"
-              className="h-8 gap-1.5"
-              onClick={() => setResumenOpen(true)}
-              disabled={loading}
-              title="Reporte PDF de cumplimiento de conductores por semana o rango de fechas"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Exportar resumen</span>
-            </Button>
-
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm" className="h-8 gap-1.5" disabled={!!exportingFormat}>
                   {exportingFormat ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
                   <span className="hidden sm:inline">Exportar</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                <DropdownMenuLabel>Servicios en Excel</DropdownMenuLabel>
                 <DropdownMenuItem onClick={() => setCustomExportOpen(true)} disabled={!!exportingFormat} className="gap-2">
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                   Personalizado (semana, conductor…)
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel>Exportar Excel por cliente</DropdownMenuLabel>
-                <DropdownMenuSeparator />
                 {(Object.keys(EXPORT_FORMATS) as ExportClientFormat[]).map((key) => (
                   <DropdownMenuItem key={key} onClick={() => openExportDialog(key)} disabled={!!exportingFormat} className="gap-2">
                     <FileSpreadsheet className="h-3.5 w-3.5" />
                     Formato {EXPORT_FORMATS[key].label}
                   </DropdownMenuItem>
                 ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="h-8 gap-1.5">
-                  <Columns className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Columnas</span>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="max-h-[70vh] overflow-y-auto">
-                <DropdownMenuLabel>Mostrar/ocultar columnas</DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                {columnas.map((c) => (
-                  <DropdownMenuCheckboxItem
-                    key={c.key}
-                    checked={!hiddenColumns.has(c.key)}
-                    onSelect={(e) => e.preventDefault()}
-                    onCheckedChange={() => toggleColumn(c.key)}
-                  >
-                    {c.label}
-                  </DropdownMenuCheckboxItem>
-                ))}
-                {hiddenColumns.size > 0 && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <button
-                      onClick={() => setHiddenColumns(new Set())}
-                      className="w-full text-left px-2 py-1.5 text-xs text-primary hover:underline"
-                    >
-                      Mostrar todas
-                    </button>
-                  </>
-                )}
+                <DropdownMenuLabel>Reporte en PDF</DropdownMenuLabel>
+                <DropdownMenuItem onClick={() => setResumenOpen(true)} disabled={loading} className="gap-2">
+                  <FileText className="h-3.5 w-3.5" />
+                  Resumen de conductores
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-
-            <Button aria-label={historico ? `Últimos ${DIAS_RECIENTES} días` : 'Ver histórico'}
-              variant={historico ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => { setHistorico((v) => !v); setPage(1) }}
-              disabled={loading}
-              className="h-8 gap-1.5"
-              title={historico ? `Volver a mostrar solo los últimos ${DIAS_RECIENTES} días` : 'Cargar también los servicios más antiguos (tarda más)'}
-            >
-              <History className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{historico ? `Últimos ${DIAS_RECIENTES} días` : 'Ver histórico'}</span>
-            </Button>
 
             <Button variant="outline" size="sm" onClick={fetchData} disabled={refrescando} className="h-8 gap-1.5">
               <RefreshCw className={`h-3.5 w-3.5 ${refrescando ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Actualizar</span>
             </Button>
+
+            <DropdownMenu onOpenChange={(o) => { if (o) setEligiendoColumnas(false) }}>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" className="h-8 gap-1.5" aria-label="Otras funciones">
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Otras funciones</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-h-[70vh] overflow-y-auto">
+                {eligiendoColumnas ? (
+                  <>
+                    <DropdownMenuItem onSelect={(e) => { e.preventDefault(); setEligiendoColumnas(false) }} className="gap-2 font-medium">
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Volver
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={(e) => { e.preventDefault(); setHiddenColumns(new Set()) }}
+                      disabled={hiddenColumns.size === 0}
+                      className="pl-8"
+                    >
+                      Mostrar todas
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    {columnas.map((c) => (
+                      <DropdownMenuCheckboxItem
+                        key={c.key}
+                        checked={!hiddenColumns.has(c.key)}
+                        onSelect={(e) => e.preventDefault()}
+                        onCheckedChange={() => toggleColumn(c.key)}
+                      >
+                        {c.label}
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => setMarcasOpen(true)}
+                      className="gap-2"
+                      title="Marcas de los conductores que no se guardaron, se saltaron, se hicieron muy seguidas o lejos del lugar"
+                    >
+                      <ClipboardCheck className="h-3.5 w-3.5" />
+                      Marcas por revisar
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={(e) => { e.preventDefault(); setEligiendoColumnas(true) }} className="gap-2">
+                      <Columns className="h-3.5 w-3.5" />
+                      Mostrar/ocultar columnas
+                      <ChevronRight className="ml-auto h-3.5 w-3.5" />
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </>
         }
       />
