@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
+import { FiltroBuscableMultiple } from '@/components/FiltroBuscable'
 import { Download, Loader2, SlidersHorizontal } from 'lucide-react'
 import { toast } from 'sonner'
 // Solo tipos: la librería (~900 KB) se carga recién al exportar
@@ -31,7 +32,7 @@ const SECTION_LABELS = {
 
 export interface ServiciosExportDefaults {
   conductor: string
-  cliente: string
+  clientes: string[]
   tipo: string
   etapa: string
   progreso: string
@@ -63,7 +64,7 @@ export function ServiciosExportDialog({ open, onOpenChange, tasks, stages, progr
   const [customStart, setCustomStart] = useState(toDateStr(new Date()))
   const [customEnd, setCustomEnd] = useState(toDateStr(new Date()))
   const [conductor, setConductor] = useState('all')
-  const [cliente, setCliente] = useState('all')
+  const [clientes, setClientes] = useState<string[]>([])
   const [tipo, setTipo] = useState('all')
   const [etapa, setEtapa] = useState('all')
   const [progreso, setProgreso] = useState('all')
@@ -76,7 +77,7 @@ export function ServiciosExportDialog({ open, onOpenChange, tasks, stages, progr
   useEffect(() => {
     if (!open) return
     setConductor(defaults.conductor)
-    setCliente(defaults.cliente)
+    setClientes(defaults.clientes)
     setTipo(defaults.tipo)
     setEtapa(defaults.etapa)
     setProgreso(defaults.progreso)
@@ -108,7 +109,7 @@ export function ServiciosExportDialog({ open, onOpenChange, tasks, stages, progr
         const fecha = t.x_studio_fecha_de_la_programacin
         if (typeof fecha !== 'string' || fecha < range.start || fecha > range.end) return false
         if (conductor !== 'all' && m2o(t.x_studio_conductor) !== conductor) return false
-        if (cliente !== 'all' && m2o(t.partner_id) !== cliente) return false
+        if (clientes.length > 0 && !clientes.includes(m2o(t.partner_id))) return false
         if (tipo !== 'all' && tipoServicioLabelFor(t) !== tipo) return false
         if (etapa !== 'all' && m2o(t.stage_id) !== etapa) return false
         if (progreso !== 'all' && calcularProgreso(t, progresoMap, completadosSet).estado !== progreso) return false
@@ -118,7 +119,7 @@ export function ServiciosExportDialog({ open, onOpenChange, tasks, stages, progr
         String(a.x_studio_fecha_de_la_programacin).localeCompare(String(b.x_studio_fecha_de_la_programacin)) ||
         (Number(a.x_studio_hora_de_cita) || 0) - (Number(b.x_studio_hora_de_cita) || 0)
       )
-  }, [tasks, range.start, range.end, conductor, cliente, tipo, etapa, progreso, progresoMap, completadosSet])
+  }, [tasks, range.start, range.end, conductor, clientes, tipo, etapa, progreso, progresoMap, completadosSet])
 
   const groupCount = useMemo(
     () => (groupBy === 'ninguno' ? 1 : new Set(rows.map((t) => groupOf(t, groupBy).key)).size),
@@ -230,7 +231,11 @@ export function ServiciosExportDialog({ open, onOpenChange, tasks, stages, progr
 
   return (
     <Dialog open={open} onOpenChange={(o) => !exporting && onOpenChange(o)}>
-      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent
+        className="sm:max-w-2xl max-h-[90vh] overflow-y-auto"
+        // Escape con la lista de clientes abierta cierra la lista, no la ventana
+        onEscapeKeyDown={(e) => { if ((e.target as HTMLElement).closest?.('[data-lista-abierta]')) e.preventDefault() }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <SlidersHorizontal className="h-4 w-4" />
@@ -300,13 +305,7 @@ export function ServiciosExportDialog({ open, onOpenChange, tasks, stages, progr
                   {conductorOptions.map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <Select value={cliente} onValueChange={setCliente}>
-                <SelectTrigger className={selectClass}><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Todos los clientes</SelectItem>
-                  {clienteOptions.map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              <FiltroBuscableMultiple values={clientes} onChange={setClientes} options={clienteOptions} allLabel="Todos los clientes" plural="clientes" className="w-full" />
               <Select value={tipo} onValueChange={setTipo}>
                 <SelectTrigger className={selectClass}><SelectValue /></SelectTrigger>
                 <SelectContent>
