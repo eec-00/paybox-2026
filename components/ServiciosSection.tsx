@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   RefreshCw, Search, XCircle, Truck, Pencil, Info, CornerDownRight, RotateCcw, Loader2, CheckCircle2,
-  Columns, Filter, ArrowUp, ArrowDown, ArrowUpDown, Download, FileSpreadsheet, CalendarRange, SlidersHorizontal, AlertTriangle, FileText, History, ClipboardCheck,
+  Columns, Filter, ArrowUp, ArrowDown, ArrowUpDown, Download, FileSpreadsheet, CalendarRange, SlidersHorizontal, AlertTriangle, FileText, History, ClipboardCheck, ChevronDown, MoreHorizontal,
 } from 'lucide-react'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -24,7 +24,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import { ServiciosEditModal } from '@/components/ServiciosEditModal'
-import { FiltroBuscable } from '@/components/FiltroBuscable'
+import { FiltroBuscable, FiltroBuscableMultiple } from '@/components/FiltroBuscable'
 import { ServiciosExportDialog } from '@/components/ServiciosExportDialog'
 import { ServiciosResumenDialog } from '@/components/ServiciosResumenDialog'
 import { GuiaServicioDialog } from '@/components/GuiaServicioDialog'
@@ -47,6 +47,18 @@ import { toast } from 'sonner'
 // Solo tipos: la librería (~900 KB) se carga recién al exportar
 import type ExcelJS from 'exceljs'
 import { saveAs } from 'file-saver'
+
+// Ancho de cada filtro: en móvil toda la fila; en escritorio se reparten el
+// espacio para entrar en una sola franja, y pasan a otra línea si no alcanza.
+const FILTRO_CLASS = 'w-full sm:w-auto sm:min-w-0 sm:max-w-52 sm:flex-[1_1_8rem]'
+// Sin filtrar se ve en gris, así resaltan los filtros puestos
+const claseFiltro = (valor: string) => `h-9 text-xs ${FILTRO_CLASS} ${valor === 'all' ? 'text-muted-foreground' : ''}`
+
+const PROGRESO_LABELS: Record<string, string> = {
+  sin_iniciar: '🔴 Sin iniciar',
+  en_proceso: '🟡 En proceso',
+  completado: '🟢 Acabada',
+}
 
 interface OdooTask {
   id: number
@@ -391,7 +403,8 @@ export function ServiciosSection() {
   const [tipoFilter, setTipoFilter] = useState(sp.get('tipo') ?? 'all')
   const [progresoFilter, setProgresoFilter] = useState(sp.get('progreso') ?? 'all')
   const [conductorFilter, setConductorFilter] = useState(sp.get('conductor') ?? 'all')
-  const [clienteFilter, setClienteFilter] = useState(sp.get('cliente') ?? 'all')
+  // Uno o más clientes; en la URL se repite el parámetro (?cliente=A&cliente=B)
+  const [clientesFilter, setClientesFilter] = useState<string[]>(() => sp.getAll('cliente'))
   const [fechaFilter, setFechaFilter] = useState(sp.get('fecha') ?? '')
   const [almacenDestinoFilter, setAlmacenDestinoFilter] = useState(sp.get('destino') ?? 'all')
   const [almacenRetiroFilter, setAlmacenRetiroFilter] = useState(sp.get('retiro') ?? 'all')
@@ -425,7 +438,7 @@ export function ServiciosSection() {
     set('tipo', tipoFilter, 'all')
     set('progreso', progresoFilter, 'all')
     set('conductor', conductorFilter, 'all')
-    set('cliente', clienteFilter, 'all')
+    clientesFilter.forEach((c) => p.append('cliente', c))
     set('fecha', fechaFilter, '')
     set('retiro', almacenRetiroFilter, 'all')
     set('destino', almacenDestinoFilter, 'all')
@@ -438,7 +451,7 @@ export function ServiciosSection() {
     const qs = p.toString()
     window.history.replaceState(window.history.state, '', qs ? `?${qs}` : window.location.pathname)
     guardarUrlLista(qs)
-  }, [search, stageFilter, tipoFilter, progresoFilter, conductorFilter, clienteFilter, fechaFilter,
+  }, [search, stageFilter, tipoFilter, progresoFilter, conductorFilter, clientesFilter, fechaFilter,
       almacenRetiroFilter, almacenDestinoFilter, guiaFilter, soloSinConductor, historico, sortKey, sortDir, page])
 
   // Columnas ocultas — se guardan en localStorage por dispositivo, para que
@@ -656,7 +669,7 @@ export function ServiciosSection() {
       if (tipoFilter !== 'all' && tipoServicioLabelFor(t) !== tipoFilter) return false
       if (progresoFilter !== 'all' && progresoDe(t, ctx).estado !== progresoFilter) return false
       if (conductorFilter !== 'all' && m2oName(t.x_studio_conductor) !== conductorFilter) return false
-      if (clienteFilter !== 'all' && m2oName(t.partner_id) !== clienteFilter) return false
+      if (clientesFilter.length > 0 && !clientesFilter.includes(m2oName(t.partner_id))) return false
       if (almacenDestinoFilter !== 'all' && m2oName(t.x_studio_almacen_de_destino) !== almacenDestinoFilter) return false
       if (almacenRetiroFilter !== 'all' && m2oName(t.x_studio_almacen_de_retiro) !== almacenRetiroFilter) return false
       if (hayGuias && guiaFilter !== 'all' && !guiasDeTarea(t, guiasMap).some((c) => c.estado === guiaFilter)) return false
@@ -664,7 +677,7 @@ export function ServiciosSection() {
       if (!q) return true
       return (textoBuscable.get(t.id) ?? '').includes(q)
     })
-  }, [tasks, searchDiferido, textoBuscable, stageFilter, tipoFilter, progresoFilter, ctx, conductorFilter, clienteFilter, almacenDestinoFilter, almacenRetiroFilter, fechaFilter, soloSinConductor, hayGuias, guiaFilter, guiasMap])
+  }, [tasks, searchDiferido, textoBuscable, stageFilter, tipoFilter, progresoFilter, ctx, conductorFilter, clientesFilter, almacenDestinoFilter, almacenRetiroFilter, fechaFilter, soloSinConductor, hayGuias, guiaFilter, guiasMap])
 
   // Orden elegido por el usuario tocando un encabezado. "Código" se ordena
   // con el mismo criterio numérico que el orden por defecto de fetchData.
@@ -713,7 +726,7 @@ export function ServiciosSection() {
   const handleTipo = (val: string) => { setTipoFilter(val); setPage(1) }
   const handleProgreso = (val: string) => { setProgresoFilter(val); setPage(1) }
   const handleConductor = (val: string) => { setConductorFilter(val); setPage(1) }
-  const handleCliente = (val: string) => { setClienteFilter(val); setPage(1) }
+  const handleClientes = (val: string[]) => { setClientesFilter(val); setPage(1) }
   const handleFecha = (val: string) => { setFechaFilter(val); setPage(1) }
   const handleAlmacenDestino = (val: string) => { setAlmacenDestinoFilter(val); setPage(1) }
   const handleAlmacenRetiro = (val: string) => { setAlmacenRetiroFilter(val); setPage(1) }
@@ -727,7 +740,7 @@ export function ServiciosSection() {
     setTipoFilter('all')
     setProgresoFilter('all')
     setConductorFilter('all')
-    setClienteFilter('all')
+    setClientesFilter([])
     setFechaFilter('')
     setAlmacenDestinoFilter('all')
     setAlmacenRetiroFilter('all')
@@ -736,7 +749,7 @@ export function ServiciosSection() {
   }
   const activeFilterCount = [
     stageFilter !== 'all', tipoFilter !== 'all', progresoFilter !== 'all',
-    conductorFilter !== 'all', clienteFilter !== 'all', !!fechaFilter,
+    conductorFilter !== 'all', clientesFilter.length > 0, !!fechaFilter,
     almacenDestinoFilter !== 'all', almacenRetiroFilter !== 'all', guiaFilter !== 'all', soloSinConductor,
   ].filter(Boolean).length
   const sinConductorCount = useMemo(() => tasks.filter(faltaConductor).length, [tasks])
@@ -829,7 +842,7 @@ export function ServiciosSection() {
       progresoMap={progresoMap}
       completadosSet={completadosSet}
       guiasMap={hayGuias ? guiasMap : undefined}
-      defaults={{ conductor: conductorFilter, cliente: clienteFilter, tipo: tipoFilter, etapa: stageFilter, progreso: progresoFilter }}
+      defaults={{ conductor: conductorFilter, clientes: clientesFilter, tipo: tipoFilter, etapa: stageFilter, progreso: progresoFilter }}
     />
     {guiaTask && (
       <GuiaServicioDialog
@@ -937,7 +950,32 @@ export function ServiciosSection() {
       <PageHeader
         icon={Truck}
         title="Servicios de Transporte"
-        description={<>{historico ? 'Histórico completo' : `Últimos ${DIAS_RECIENTES} días`} · {loading ? '...' : `${sorted.length} de ${tasks.length} registros`}</>}
+        description={
+          // Qué período se está viendo: las dos opciones a la vista y la activa resaltada
+          <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span role="group" aria-label="Período de los servicios" className="inline-flex rounded-lg border bg-background p-0.5 shadow-xs">
+              {[
+                { todo: false, label: `Últimos ${DIAS_RECIENTES} días`, title: `Solo los servicios de los últimos ${DIAS_RECIENTES} días (carga rápido)` },
+                { todo: true, label: 'Todo el historial', title: 'Incluye también los servicios más antiguos (tarda más en cargar)' },
+              ].map((o) => (
+                <button
+                  key={o.label}
+                  type="button"
+                  aria-pressed={historico === o.todo}
+                  title={o.title}
+                  onClick={() => { if (historico !== o.todo) { setHistorico(o.todo); setPage(1) } }}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
+                    historico === o.todo ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                  }`}
+                >
+                  {o.todo ? <History className="h-3.5 w-3.5" /> : <CalendarRange className="h-3.5 w-3.5" />}
+                  {o.label}
+                </button>
+              ))}
+            </span>
+            <span>{loading ? 'Cargando…' : `${sorted.length} de ${tasks.length} servicios`}</span>
+          </span>
+        }
         actions={
           <>
             {/* Móvil: botón para mostrar/ocultar los filtros */}
@@ -963,62 +1001,52 @@ export function ServiciosSection() {
               </Link>
             </Button>
 
-            <Button aria-label="Marcas por revisar"
-              variant="outline"
-              size="sm"
-              className="h-8 gap-1.5"
-              onClick={() => setMarcasOpen(true)}
-              title="Marcas de los conductores que no se guardaron, se saltaron, se hicieron muy seguidas o lejos del lugar"
-            >
-              <ClipboardCheck className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Marcas por revisar</span>
-            </Button>
-
-            <Button aria-label="Exportar resumen"
-              variant="outline"
-              size="sm"
-              className="h-8 gap-1.5"
-              onClick={() => setResumenOpen(true)}
-              disabled={loading}
-              title="Reporte PDF de cumplimiento de conductores por semana o rango de fechas"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Exportar resumen</span>
-            </Button>
-
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm" className="h-8 gap-1.5" disabled={!!exportingFormat}>
                   {exportingFormat ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
                   <span className="hidden sm:inline">Exportar</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                <DropdownMenuLabel>Servicios en Excel</DropdownMenuLabel>
                 <DropdownMenuItem onClick={() => setCustomExportOpen(true)} disabled={!!exportingFormat} className="gap-2">
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                   Personalizado (semana, conductor…)
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel>Exportar Excel por cliente</DropdownMenuLabel>
-                <DropdownMenuSeparator />
                 {(Object.keys(EXPORT_FORMATS) as ExportClientFormat[]).map((key) => (
                   <DropdownMenuItem key={key} onClick={() => openExportDialog(key)} disabled={!!exportingFormat} className="gap-2">
                     <FileSpreadsheet className="h-3.5 w-3.5" />
                     Formato {EXPORT_FORMATS[key].label}
                   </DropdownMenuItem>
                 ))}
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>Reporte en PDF</DropdownMenuLabel>
+                <DropdownMenuItem onClick={() => setResumenOpen(true)} disabled={loading} className="gap-2">
+                  <FileText className="h-3.5 w-3.5" />
+                  Resumen de conductores
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="h-8 gap-1.5">
+                <Button variant="outline" size="sm" className="h-8 gap-1.5" aria-label="Columnas" title="Mostrar u ocultar columnas de la tabla">
                   <Columns className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">Columnas</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="max-h-[70vh] overflow-y-auto">
                 <DropdownMenuLabel>Mostrar/ocultar columnas</DropdownMenuLabel>
+                <DropdownMenuItem
+                  onSelect={(e) => { e.preventDefault(); setHiddenColumns(new Set()) }}
+                  disabled={hiddenColumns.size === 0}
+                  className="pl-8"
+                >
+                  Mostrar todas
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 {columnas.map((c) => (
                   <DropdownMenuCheckboxItem
@@ -1030,57 +1058,56 @@ export function ServiciosSection() {
                     {c.label}
                   </DropdownMenuCheckboxItem>
                 ))}
-                {hiddenColumns.size > 0 && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <button
-                      onClick={() => setHiddenColumns(new Set())}
-                      className="w-full text-left px-2 py-1.5 text-xs text-primary hover:underline"
-                    >
-                      Mostrar todas
-                    </button>
-                  </>
-                )}
               </DropdownMenuContent>
             </DropdownMenu>
-
-            <Button aria-label={historico ? `Últimos ${DIAS_RECIENTES} días` : 'Ver histórico'}
-              variant={historico ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => { setHistorico((v) => !v); setPage(1) }}
-              disabled={loading}
-              className="h-8 gap-1.5"
-              title={historico ? `Volver a mostrar solo los últimos ${DIAS_RECIENTES} días` : 'Cargar también los servicios más antiguos (tarda más)'}
-            >
-              <History className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{historico ? `Últimos ${DIAS_RECIENTES} días` : 'Ver histórico'}</span>
-            </Button>
 
             <Button variant="outline" size="sm" onClick={fetchData} disabled={refrescando} className="h-8 gap-1.5">
               <RefreshCw className={`h-3.5 w-3.5 ${refrescando ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Actualizar</span>
             </Button>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" className="h-8 gap-1.5" aria-label="Otras funciones">
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Otras funciones</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onClick={() => setMarcasOpen(true)}
+                  className="gap-2"
+                  title="Marcas de los conductores que no se guardaron, se saltaron, se hicieron muy seguidas o lejos del lugar"
+                >
+                  <ClipboardCheck className="h-3.5 w-3.5" />
+                  Marcas por revisar
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </>
         }
       />
 
-      {/* Buscador — siempre visible, es el control más usado */}
-      <div className="flex items-center gap-1.5 bg-background border rounded-lg px-3 h-9 shadow-sm">
+      {/* Buscador y filtros en la misma franja. En móvil el buscador queda
+          siempre visible y los filtros detrás del botón "Filtros". */}
+      <div className="flex flex-wrap items-center gap-2 sm:bg-card/40 sm:p-2 sm:rounded-xl sm:border sm:border-border/50 sm:shadow-sm">
+      <div className="flex w-full items-center gap-1.5 bg-background border rounded-md px-3 h-9 shadow-xs focus-within:border-ring sm:w-60">
         <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
         <input aria-label="Buscar código, cliente, conductor, contenedor"
           type="text"
-          placeholder="Buscar código, cliente, conductor, contenedor..."
+          placeholder="Código, cliente, contenedor..."
+          title="Buscar por código, cliente, conductor, contenedor, booking, placa, agencia o guía"
           value={search}
           onChange={(e) => handleSearch(e.target.value)}
-          className="flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
+          className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
         />
       </div>
 
-      {/* Filtros — en móvil quedan colapsados detrás del botón "Filtros" */}
-      <div className={`${mobileFiltersOpen ? 'flex' : 'hidden'} sm:flex flex-wrap items-center gap-2 bg-card/40 p-3 rounded-xl border border-border/50 shadow-sm`}>
+      <div className={`${mobileFiltersOpen ? 'flex' : 'hidden'} w-full flex-wrap items-center gap-2 bg-card/40 p-3 rounded-xl border border-border/50 shadow-sm sm:contents`}>
         <Select value={stageFilter} onValueChange={handleStage}>
-          <SelectTrigger className="h-9 text-xs w-full sm:w-[180px]">
-            <SelectValue placeholder="Todas las etapas" />
+          <SelectTrigger className={claseFiltro(stageFilter)} aria-label="Filtrar por etapa">
+            <SelectValue>{stageFilter === 'all' ? 'Etapa' : stageFilter}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">Todas las etapas</SelectItem>
@@ -1091,11 +1118,11 @@ export function ServiciosSection() {
         </Select>
 
         <Select value={tipoFilter} onValueChange={handleTipo}>
-          <SelectTrigger className="h-9 text-xs w-full sm:w-[190px]">
-            <SelectValue placeholder="Tipo de Servicio" />
+          <SelectTrigger className={claseFiltro(tipoFilter)} aria-label="Filtrar por tipo">
+            <SelectValue>{tipoFilter === 'all' ? 'Tipo' : tipoFilter}</SelectValue>
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">Tipo de Servicio: Todos</SelectItem>
+            <SelectItem value="all">Todos los tipos</SelectItem>
             {Object.values(TIPOS_SERVICIO).map((t) => (
               <SelectItem key={t.key} value={t.label}>{t.label}</SelectItem>
             ))}
@@ -1103,20 +1130,18 @@ export function ServiciosSection() {
         </Select>
 
         <Select value={progresoFilter} onValueChange={handleProgreso}>
-          <SelectTrigger className="h-9 text-xs w-full sm:w-[160px]">
-            <SelectValue placeholder="Progreso del conductor" />
+          <SelectTrigger className={claseFiltro(progresoFilter)} aria-label="Filtrar por progreso">
+            <SelectValue>{progresoFilter === 'all' ? 'Progreso' : PROGRESO_LABELS[progresoFilter] ?? progresoFilter}</SelectValue>
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">Progreso: Todos</SelectItem>
-            <SelectItem value="sin_iniciar">🔴 Sin iniciar</SelectItem>
-            <SelectItem value="en_proceso">🟡 En proceso</SelectItem>
-            <SelectItem value="completado">🟢 Acabada</SelectItem>
+            <SelectItem value="all">Todo progreso</SelectItem>
+            {Object.entries(PROGRESO_LABELS).map(([k, label]) => <SelectItem key={k} value={k}>{label}</SelectItem>)}
           </SelectContent>
         </Select>
 
-        <FiltroBuscable value={conductorFilter} onChange={handleConductor} options={conductorOptions} allLabel="Todos los conductores" className="w-full sm:w-40" />
+        <FiltroBuscable value={conductorFilter} onChange={handleConductor} options={conductorOptions} allLabel="Todos los conductores" etiqueta="Conductor" className={FILTRO_CLASS} />
 
-        <FiltroBuscable value={clienteFilter} onChange={handleCliente} options={clienteOptions} allLabel="Todos los clientes" className="w-full sm:w-40" />
+        <FiltroBuscableMultiple values={clientesFilter} onChange={handleClientes} options={clienteOptions} allLabel="Todos los clientes" etiqueta="Cliente" plural="clientes" className={FILTRO_CLASS} />
 
         <input
           type="date"
@@ -1126,17 +1151,17 @@ export function ServiciosSection() {
           title="Por Fecha"
         />
 
-        <FiltroBuscable value={almacenRetiroFilter} onChange={handleAlmacenRetiro} options={almacenRetiroOptions} allLabel="Todos (Retiro)" className="w-full sm:w-[180px]" />
+        <FiltroBuscable value={almacenRetiroFilter} onChange={handleAlmacenRetiro} options={almacenRetiroOptions} allLabel="Todos los almacenes de retiro" etiqueta="Retiro" className={FILTRO_CLASS} />
 
-        <FiltroBuscable value={almacenDestinoFilter} onChange={handleAlmacenDestino} options={almacenDestinoOptions} allLabel="Todos (Destino)" className="w-full sm:w-[180px]" />
+        <FiltroBuscable value={almacenDestinoFilter} onChange={handleAlmacenDestino} options={almacenDestinoOptions} allLabel="Todos los almacenes de destino" etiqueta="Destino" className={FILTRO_CLASS} />
 
         {hayGuias && (
           <Select value={guiaFilter} onValueChange={handleGuia}>
-            <SelectTrigger className="h-9 text-xs w-full sm:w-[190px]" aria-label="Estado de las guías físicas">
-              <SelectValue placeholder="Guías físicas" />
+            <SelectTrigger className={claseFiltro(guiaFilter)} aria-label="Estado de las guías físicas">
+              <SelectValue>{guiaFilter === 'all' ? 'Guías' : ESTADOS_GUIA[guiaFilter as keyof typeof ESTADOS_GUIA]?.label ?? guiaFilter}</SelectValue>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">Guías físicas: Todas</SelectItem>
+              <SelectItem value="all">Todas las guías</SelectItem>
               {ESTADOS_SERVICIO_KEYS.map((k) => (
                 <SelectItem key={k} value={k}>{ESTADOS_GUIA[k].label}</SelectItem>
               ))}
@@ -1150,6 +1175,7 @@ export function ServiciosSection() {
             <span className="sm:hidden">Limpiar filtros</span>
           </Button>
         )}
+      </div>
       </div>
 
       {/* Aviso: subtareas de devolución/retiro sin conductor responsable */}

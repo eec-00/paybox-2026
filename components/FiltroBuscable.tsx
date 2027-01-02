@@ -6,26 +6,70 @@ import { cn } from '@/lib/utils'
 
 // Selector de filtro con buscador, para listas largas (cientos de clientes,
 // conductores o almacenes) donde el Select común obliga a hacer scroll.
-// Mismo aspecto que SelectTrigger; el valor "all" = sin filtrar.
+// Mismo aspecto que SelectTrigger. Dos versiones con la misma lista:
+// FiltroBuscable (una opción; el valor "all" = sin filtrar) y
+// FiltroBuscableMultiple (varias a la vez; lista vacía = sin filtrar).
 
 const MAX_VISIBLES = 200
 
 /** Minúsculas y sin tildes: "Almacén" encuentra "almacen". */
 const normalizar = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 
-interface FiltroBuscableProps {
-  value: string
-  onChange: (value: string) => void
+interface PropsComunes {
   options: string[]
   /** Texto de la opción "todos" (sin filtro), ej. "Todos los clientes" */
   allLabel: string
+  /** Texto del botón sin nada elegido, si el espacio es corto (ej. "Cliente") */
+  etiqueta?: string
   className?: string
 }
 
-export function FiltroBuscable({ value, onChange, options, allLabel, className }: FiltroBuscableProps) {
+export function FiltroBuscable({ value, onChange, ...resto }: PropsComunes & {
+  value: string
+  onChange: (value: string) => void
+}) {
+  return (
+    <ListaBuscable
+      {...resto}
+      seleccion={value === 'all' ? [] : [value]}
+      onElegir={(v) => onChange(v ?? 'all')}
+      resumen={value}
+    />
+  )
+}
+
+export function FiltroBuscableMultiple({ values, onChange, options, plural, ...resto }: PropsComunes & {
+  values: string[]
+  onChange: (values: string[]) => void
+  /** Para resumir varias elegidas, ej. "clientes" → "3 clientes" */
+  plural: string
+}) {
+  return (
+    <ListaBuscable
+      {...resto}
+      multiple
+      options={options}
+      seleccion={values}
+      onElegir={(v) => onChange(v === null ? [] : values.includes(v) ? values.filter((x) => x !== v) : [...values, v])}
+      resumen={values.length === 1 ? values[0] : `${values.length} ${plural}`}
+    />
+  )
+}
+
+function ListaBuscable({ seleccion, onElegir, resumen, multiple = false, options, allLabel, etiqueta = allLabel, className }: PropsComunes & {
+  seleccion: string[]
+  /** null = la opción "todos" */
+  onElegir: (value: string | null) => void
+  /** Texto del botón cuando hay algo elegido */
+  resumen: string
+  multiple?: boolean
+}) {
   const [abierto, setAbierto] = useState(false)
   const [texto, setTexto] = useState('')
   const [activo, setActivo] = useState(0)
+  // Lo que ya estaba elegido al abrir va primero, para encontrarlo y quitarlo
+  // sin buscarlo. Se fija al abrir: la lista no salta mientras se va marcando.
+  const [primero, setPrimero] = useState<string[]>([])
   const raiz = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const lista = useRef<HTMLUListElement>(null)
@@ -33,14 +77,26 @@ export function FiltroBuscable({ value, onChange, options, allLabel, className }
 
   const filtradas = useMemo(() => {
     const q = normalizar(texto.trim())
-    const base = q ? options.filter((o) => normalizar(o).includes(q)) : options
+    const todas = primero.length ? [...primero, ...options.filter((o) => !primero.includes(o))] : options
+    const base = q ? todas.filter((o) => normalizar(o).includes(q)) : todas
     return base.slice(0, MAX_VISIBLES)
-  }, [options, texto])
+  }, [options, primero, texto])
   // Índice 0 = "todos"; las opciones van de 1 en adelante
-  const items = useMemo(() => [{ v: 'all', label: allLabel }, ...filtradas.map((o) => ({ v: o, label: o }))], [allLabel, filtradas])
+  const items = useMemo(() => [{ v: null, label: allLabel }, ...filtradas.map((o) => ({ v: o, label: o }))], [allLabel, filtradas])
 
   const cerrar = () => { setAbierto(false); setTexto('') }
-  const elegir = (v: string) => { onChange(v); cerrar() }
+  const abrir = () => { if (multiple) setPrimero(seleccion); setAbierto(true) }
+  const elegir = (v: string | null) => {
+    onElegir(v)
+    // Con varias se queda abierta para seguir marcando; el texto queda
+    // seleccionado, así lo próximo que se escriba reemplaza la búsqueda.
+    if (multiple && v !== null) input.current?.select()
+    else cerrar()
+  }
+  const elegido = (v: string | null) => (v === null ? seleccion.length === 0 : seleccion.includes(v))
+
+  // Con varias ya marcadas no se resalta "todos": un Enter las borraría
+  const inicial = multiple && seleccion.length > 0 ? 1 : 0
 
   // Cerrar al hacer clic afuera
   useEffect(() => {
@@ -53,12 +109,13 @@ export function FiltroBuscable({ value, onChange, options, allLabel, className }
   useEffect(() => {
     if (!abierto) return
     input.current?.focus()
-    const i = items.findIndex((it) => it.v === value)
+    const i = multiple ? inicial : items.findIndex((it) => elegido(it.v))
     setActivo(i >= 0 ? i : 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [abierto])
 
-  useEffect(() => { setActivo(texto ? 1 : 0) }, [texto])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { setActivo(texto ? 1 : inicial) }, [texto])
 
   // Mantener visible la opción resaltada al navegar con flechas
   useEffect(() => {
@@ -72,24 +129,24 @@ export function FiltroBuscable({ value, onChange, options, allLabel, className }
     else if (e.key === 'Escape') { e.preventDefault(); cerrar() }
   }
 
-  const filtrando = value !== 'all'
+  const filtrando = seleccion.length > 0
 
   return (
-    <div ref={raiz} className={cn('relative', className)}>
+    <div ref={raiz} data-lista-abierta={abierto || undefined} className={cn('relative', className)}>
       <button
         type="button"
         role="combobox"
         aria-expanded={abierto}
         aria-controls={listaId}
         aria-haspopup="listbox"
-        onClick={() => (abierto ? cerrar() : setAbierto(true))}
+        onClick={() => (abierto ? cerrar() : abrir())}
         className={cn(
           'border-input focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 dark:hover:bg-input/50 flex h-9 w-full items-center justify-between gap-2 rounded-md border bg-transparent px-3 py-2 text-xs whitespace-nowrap shadow-xs outline-none transition-[color,box-shadow] focus-visible:ring-[3px]',
           !filtrando && 'text-muted-foreground'
         )}
-        title={filtrando ? value : allLabel}
+        title={filtrando ? seleccion.join('\n') : allLabel}
       >
-        <span className="truncate">{filtrando ? value : allLabel}</span>
+        <span className="truncate">{filtrando ? resumen : etiqueta}</span>
         <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
       </button>
 
@@ -108,14 +165,14 @@ export function FiltroBuscable({ value, onChange, options, allLabel, className }
               className="h-9 w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground"
             />
           </div>
-          <ul ref={lista} id={listaId} role="listbox" className="max-h-64 overflow-y-auto p-1">
+          <ul ref={lista} id={listaId} role="listbox" aria-multiselectable={multiple || undefined} className="max-h-64 overflow-y-auto p-1">
             {items.map((it, i) => (
               <li
-                key={it.v}
+                key={it.v ?? ''}
                 id={`${listaId}-${i}`}
                 data-i={i}
                 role="option"
-                aria-selected={it.v === value}
+                aria-selected={elegido(it.v)}
                 onMouseEnter={() => setActivo(i)}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => elegir(it.v)}
@@ -125,7 +182,13 @@ export function FiltroBuscable({ value, onChange, options, allLabel, className }
                   i === 0 && 'font-medium'
                 )}
               >
-                <Check className={cn('size-3.5 shrink-0', it.v === value ? 'opacity-100' : 'opacity-0')} />
+                {multiple && it.v !== null ? (
+                  <span className={cn('flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border', elegido(it.v) ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/60 bg-background')}>
+                    {elegido(it.v) && <Check className="size-3" />}
+                  </span>
+                ) : (
+                  <Check className={cn('size-3.5 shrink-0', elegido(it.v) ? 'opacity-100' : 'opacity-0')} />
+                )}
                 <span className="truncate" title={it.label}>{it.label}</span>
               </li>
             ))}
