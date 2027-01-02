@@ -13,7 +13,15 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { toast } from 'sonner'
 import { hoyLima } from '@/lib/fechas'
 
-interface TokenStatus { active: boolean; automatico?: boolean; minutes_left?: number; updated_at?: string }
+interface TokenStatus { active: boolean; automatico?: boolean; faltan?: string[]; minutes_left?: number; updated_at?: string }
+// Lo que necesita la conexión automática (lib/sunat/tokenAutomatico.ts)
+const DATOS_CONEXION = [
+  ['SUNAT_RUC', 'RUC de la empresa'],
+  ['SUNAT_CLIENT_ID', 'Id de las credenciales de API SUNAT'],
+  ['SUNAT_CLIENT_SECRET', 'Clave de las credenciales de API SUNAT'],
+  ['SUNAT_SOL_USER', 'Usuario SOL'],
+  ['SUNAT_SOL_PASS', 'Clave SOL'],
+] as const
 interface QueryResult { ok: boolean; status: number; data: unknown }
 interface GreDetalle {
   serie: string; fecEmision: string; fecTraslado: string; motivo: string
@@ -352,10 +360,25 @@ export function SunatSection() {
           <CardDescription>
             {tokenStatus?.automatico
               ? 'PayBox entra a SUNAT con las credenciales de la empresa y renueva el token solo. No hay que pegar nada.'
-              : 'Para que PayBox saque el token solo, faltan las credenciales de la empresa en Netlify: SUNAT_CLIENT_ID, SUNAT_CLIENT_SECRET, SUNAT_SOL_USER y SUNAT_SOL_PASSWORD.'}
+              : tokenStatus && 'Para que PayBox saque el token solo, carga en Netlify los datos que faltan y vuelve a desplegar.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
+          {!!tokenStatus?.faltan?.length && (
+            <ul className="space-y-1.5 text-sm">
+              {DATOS_CONEXION.map(([variable, que]) => {
+                const falta = tokenStatus.faltan!.includes(variable)
+                return (
+                  <li key={variable} className="flex flex-wrap items-center gap-x-2">
+                    {falta ? <XCircle className="h-4 w-4 shrink-0 text-destructive" /> : <CheckCircle2 className="h-4 w-4 shrink-0 text-success-ink" />}
+                    <code className="text-xs">{variable}</code>
+                    <span className="text-muted-foreground">{que}</span>
+                    <span className={falta ? 'font-medium text-destructive' : 'text-success-ink'}>{falta ? 'Falta' : 'Cargado'}</span>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
           {tokenStatus?.automatico && (
             <div className="space-y-2">
               <Button onClick={probarConexion} disabled={probando} size="sm" variant="outline">

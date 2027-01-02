@@ -23,7 +23,7 @@ beforeEach(() => {
   vi.resetModules()
   pedidos = []
   for (const [k, v] of Object.entries({
-    SUNAT_RUC: '20000000001', SUNAT_CLIENT_ID: 'cid', SUNAT_CLIENT_SECRET: 'sec', SUNAT_SOL_USER: 'CONSULTA', SUNAT_SOL_PASSWORD: 'a&b',
+    SUNAT_RUC: '20000000001', SUNAT_CLIENT_ID: 'cid', SUNAT_CLIENT_SECRET: 'sec', SUNAT_SOL_USER: 'CONSULTA', SUNAT_SOL_PASS: 'a&b',
   })) vi.stubEnv(k, v)
   vi.stubGlobal('fetch', async (url: string, o: RequestInit = {}) => {
     const auth = new Headers(o.headers).get('Authorization')
@@ -60,7 +60,7 @@ describe('sunatFetch', () => {
     expect(pedidosDeToken()).toHaveLength(1)
   })
   it('sin credenciales sigue usando el pegado', async () => {
-    vi.stubEnv('SUNAT_SOL_PASSWORD', '')
+    vi.stubEnv('SUNAT_SOL_PASS', '')
     fila = guardado('pegado', 30)
     responder = () => json({}, 401)
     const { sunatFetch } = await import('@/lib/sunat/client')
@@ -70,6 +70,13 @@ describe('sunatFetch', () => {
 })
 
 describe('probar conexión', () => {
+  it('dice qué variables faltan, sin mostrar valores', async () => {
+    vi.stubEnv('SUNAT_SOL_USER', '')
+    vi.stubEnv('SUNAT_SOL_PASS', ' ')
+    fila = null
+    const { GET } = await import('@/app/api/sunat/token/route')
+    expect(await (await GET()).json()).toEqual({ active: false, automatico: false, faltan: ['SUNAT_SOL_USER', 'SUNAT_SOL_PASS'] })
+  })
   it('si la lista no acepta el token, lo dice y no pisa el guardado', async () => {
     fila = guardado('pegado', 30)
     responder = (url) => url.includes('/oauth2/token/') ? json({ access_token: 'nuevo' }) : json({}, 403)
