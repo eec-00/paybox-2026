@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   RefreshCw, Search, XCircle, Truck, Pencil, Info, CornerDownRight, RotateCcw, Loader2, CheckCircle2,
-  Columns, Filter, ArrowUp, ArrowDown, ArrowUpDown, Download, FileSpreadsheet, CalendarRange, SlidersHorizontal, AlertTriangle, FileText, History, ClipboardCheck, ChevronDown, MoreHorizontal,
+  Columns, Filter, ArrowUp, ArrowDown, ArrowUpDown, Download, FileSpreadsheet, CalendarRange, SlidersHorizontal, AlertTriangle, FileText, History, ClipboardCheck, FileSearch, ChevronDown, MoreHorizontal,
 } from 'lucide-react'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -28,6 +28,7 @@ import { FiltroBuscable, FiltroBuscableMultiple } from '@/components/FiltroBusca
 import { ServiciosExportDialog } from '@/components/ServiciosExportDialog'
 import { ServiciosResumenDialog } from '@/components/ServiciosResumenDialog'
 import { GuiaServicioDialog } from '@/components/GuiaServicioDialog'
+import { GuiasSunatDialog } from '@/components/GuiasSunatDialog'
 import { MarcasRevisarDialog } from '@/components/MarcasRevisarDialog'
 import { tipoServicioLabelFor, TIPOS_SERVICIO } from '@/lib/servicios/hitos'
 import { calcularProgreso, ProgresoBadge, ultimoHitoMarcado, type ProgresoServicio } from '@/lib/servicios/progreso'
@@ -409,6 +410,7 @@ export function ServiciosSection() {
   const [almacenDestinoFilter, setAlmacenDestinoFilter] = useState(sp.get('destino') ?? 'all')
   const [almacenRetiroFilter, setAlmacenRetiroFilter] = useState(sp.get('retiro') ?? 'all')
   const [guiaFilter, setGuiaFilter] = useState(sp.get('guia') ?? 'all')
+  const [sunatOpen, setSunatOpen] = useState(false)
   const [guiaTask, setGuiaTask] = useState<OdooTask | null>(null)
   const [soloSinConductor, setSoloSinConductor] = useState(sp.get('sinconductor') === '1')
   const [page, setPage] = useState(() => Math.max(1, parseInt(sp.get('pag') ?? '1') || 1))
@@ -855,6 +857,10 @@ export function ServiciosSection() {
         onSaved={() => { setGuiaTask(null); refrescarGuias() }}
       />
     )}
+    {sunatOpen && (
+      <GuiasSunatDialog tasks={tasks} guiasMap={guiasMap} historico={historico}
+        onClose={() => setSunatOpen(false)} onSaved={refrescarGuias} />
+    )}
     <ServiciosResumenDialog
       open={resumenOpen}
       onOpenChange={setResumenOpen}
@@ -1083,6 +1089,13 @@ export function ServiciosSection() {
                   <ClipboardCheck className="h-3.5 w-3.5" />
                   Marcas por revisar
                 </DropdownMenuItem>
+                {hayGuias && puedeEditar && (
+                  <DropdownMenuItem onClick={() => setSunatOpen(true)} className="gap-2"
+                    title="Busca en SUNAT los números de guía que faltan y los propone para que los confirmes">
+                    <FileSearch className="h-3.5 w-3.5" />
+                    Completar guías con SUNAT
+                  </DropdownMenuItem>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           </>

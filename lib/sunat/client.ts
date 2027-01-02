@@ -1,4 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin'
+import { hayTokenAutomatico, pedirTokenSunat, type TokenNuevo } from './tokenAutomatico'
 
 const GRE_BASE = 'https://api-cpe.sunat.gob.pe'
 const SOL_BASE = 'https://ww1.sunat.gob.pe'
@@ -10,8 +11,24 @@ let cachedBFSession: { value: string; expiresAt: number } | null = null
 
 export function clearBFSessionCache() { cachedBFSession = null }
 
-export async function getSunatToken(): Promise<string> {
-  if (cachedToken && Date.now() < cachedToken.expiresAt) {
+export function clearSunatTokenCache() { cachedToken = null }
+
+export async function guardarTokenSunat(token: TokenNuevo): Promise<void> {
+  const { error } = await createAdminClient().from('sunat_tokens').upsert({
+    id: SINGLETON_ID,
+    access_token: token.value,
+    refresh_token: null,
+    expires_at: new Date(token.expiresAt).toISOString(),
+    updated_at: new Date().toISOString(),
+  })
+  if (error) throw new Error(error.message)
+  cachedToken = token
+}
+
+/** Token vigente: el guardado y, si venció, uno nuevo con las credenciales de
+ * la empresa. `rechazado` es el que SUNAT acaba de negar: no se vuelve a usar. */
+export async function getSunatToken(rechazado?: string): Promise<string> {
+  if (cachedToken && Date.now() < cachedToken.expiresAt && cachedToken.value !== rechazado) {
     return cachedToken.value
   }
 
@@ -22,17 +39,18 @@ export async function getSunatToken(): Promise<string> {
     .eq('id', SINGLETON_ID)
     .single()
 
-  if (error || !data?.access_token) {
-    throw new Error('Token SUNAT no configurado. Ve a /sunat y pega el Bearer token.')
+  const expiresAt = data ? new Date(data.expires_at).getTime() : 0
+  if (!error && data?.access_token && Date.now() < expiresAt && data.access_token !== rechazado) {
+    cachedToken = { value: data.access_token, expiresAt }
+    return data.access_token
   }
 
-  const expiresAt = new Date(data.expires_at).getTime()
-  if (Date.now() >= expiresAt) {
-    throw new Error('Token SUNAT expirado. Ve a /sunat y pega un nuevo Bearer token.')
+  if (!hayTokenAutomatico()) {
+    throw new Error('El token de SUNAT venció y faltan las credenciales para renovarlo solo.')
   }
-
-  cachedToken = { value: data.access_token, expiresAt }
-  return data.access_token
+  const nuevo = await pedirTokenSunat()
+  await guardarTokenSunat(nuevo)
+  return nuevo.value
 }
 
 export async function getBFSession(): Promise<string> {
@@ -78,8 +96,8 @@ export async function sunatSolBFFetch(path: string, body: URLSearchParams): Prom
   })
 }
 
-export async function sunatFetch(endpoint: string, options: RequestInit = {}): Promise<Response> {
-  const token = await getSunatToken()
+/** Consulta a SUNAT con un token dado */
+export function sunatFetchCon(token: string, endpoint: string, options: RequestInit = {}): Promise<Response> {
   return fetch(`${GRE_BASE}${endpoint}`, {
     ...options,
     headers: {
@@ -94,4 +112,12 @@ export async function sunatFetch(endpoint: string, options: RequestInit = {}): P
       ...(options.headers ?? {}),
     },
   })
+}
+
+export async function sunatFetch(endpoint: string, options: RequestInit = {}): Promise<Response> {
+  const token = await getSunatToken()
+  const res = await sunatFetchCon(token, endpoint, options)
+  if ((res.status !== 401 && res.status !== 403) || !hayTokenAutomatico()) return res
+  // Lo rechazó: puede haber vencido antes de tiempo. Se intenta una vez con otro.
+  return sunatFetchCon(await getSunatToken(token), endpoint, options)
 }
