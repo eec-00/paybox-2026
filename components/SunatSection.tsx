@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { toast } from 'sonner'
 import { hoyLima } from '@/lib/fechas'
 
-interface TokenStatus { active: boolean; automatico?: boolean; faltan?: string[]; minutes_left?: number; updated_at?: string }
+interface TokenStatus { active: boolean; automatico?: boolean; faltan?: string[]; marcaClave?: string | null; minutes_left?: number; updated_at?: string }
 // Lo que necesita la conexión automática (lib/sunat/tokenAutomatico.ts)
 const DATOS_CONEXION = [
   ['SUNAT_RUC', 'RUC de la empresa'],
@@ -37,6 +37,9 @@ export function SunatSection() {
   const [tokenStatus, setTokenStatus] = useState<TokenStatus | null>(null)
   const [tokenInput, setTokenInput] = useState('')
   const [probando, setProbando] = useState(false)
+  const [horaPrueba, setHoraPrueba] = useState('')
+  const [clavePegada, setClavePegada] = useState('')
+  const [comparacion, setComparacion] = useState<boolean | null>(null)
   const [prueba, setPrueba] = useState<{ paso: string; ok: boolean; detalle: string }[] | null>(null)
   const [savingToken, setSavingToken] = useState(false)
 
@@ -95,8 +98,17 @@ export function SunatSection() {
     } catch {
       setPrueba([{ paso: 'Prueba', ok: false, detalle: 'no se pudo hacer, intenta de nuevo' }])
     } finally {
+      setHoraPrueba(new Date().toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }))
       setProbando(false)
     }
+  }
+
+  // Se compara en el navegador: la clave pegada no sale de aquí
+  async function compararClave() {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clavePegada.trim()))
+    const marca = [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 12)
+    setComparacion(marca === tokenStatus?.marcaClave)
+    setClavePegada('')
   }
 
   const rows: unknown[] = Array.isArray((resultado?.data as any)?.items)
@@ -394,7 +406,27 @@ export function SunatSection() {
                   ))}
                 </ul>
               )}
+              {prueba && !probando && <p className="text-xs text-muted-foreground">Probado a las {horaPrueba}</p>}
             </div>
+          )}
+          {tokenStatus?.marcaClave && (
+            <details>
+              <summary className="cursor-pointer text-sm text-muted-foreground">Comprobar la clave de API</summary>
+              <div className="space-y-2 pt-3">
+                <Label htmlFor="sunat-clave">Pega el client_secret que sale en SOL</Label>
+                <div className="flex flex-wrap gap-2">
+                  <Input id="sunat-clave" type="password" autoComplete="off" value={clavePegada} className="max-w-sm"
+                    onChange={(e) => { setClavePegada(e.target.value); setComparacion(null) }} />
+                  <Button onClick={compararClave} disabled={!clavePegada.trim()} variant="outline" size="sm" className="h-9">Comparar</Button>
+                </div>
+                <p className="text-xs text-muted-foreground">Dice si es la misma que usa PayBox ahora. No se envía ni se guarda.</p>
+                {comparacion !== null && (
+                  <p role="status" className={`text-sm ${comparacion ? 'text-success-ink' : 'text-destructive'}`}>
+                    {comparacion ? 'Es la misma clave que usa PayBox.' : 'No es la misma. Copia la de SOL a SUNAT_CLIENT_SECRET en Netlify y vuelve a desplegar.'}
+                  </p>
+                )}
+              </div>
+            </details>
           )}
           <details>
             <summary className="cursor-pointer text-sm text-muted-foreground">Pegar un token a mano</summary>

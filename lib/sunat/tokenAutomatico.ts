@@ -1,6 +1,8 @@
 // Pide el token de SUNAT con las credenciales de la empresa (SOL > Empresas >
 // Credenciales de API SUNAT), para que nadie tenga que copiarlo a mano.
 
+import { createHash } from 'node:crypto'
+
 const ESPERA_TRAS_RECHAZO = 10 * 60_000
 
 interface Credenciales { clientId: string; clientSecret: string; usuario: string; clave: string }
@@ -28,7 +30,15 @@ export const hayTokenAutomatico = () => credenciales() !== null
 
 export interface TokenNuevo { value: string; expiresAt: number }
 
-// Si SUNAT rechaza la clave no se insiste: varios intentos seguidos podrían bloquear al usuario SOL
+/** Marca corta de la clave de API cargada, para comprobar en la pantalla que es
+ * la de SOL sin mostrarla. Solo de esta clave: es larga y al azar. La clave SOL
+ * la elige una persona y se podría adivinar desde su marca. */
+export function marcaClaveApi(): string | null {
+  const c = credenciales()
+  return c && createHash('sha256').update(c.clientSecret).digest('hex').slice(0, 12)
+}
+
+// Si SUNAT rechaza al usuario no se insiste: varios intentos seguidos podrían bloquearlo
 let rechazo: { hasta: number; mensaje: string } | null = null
 let enCurso: Promise<TokenNuevo> | null = null
 
@@ -49,7 +59,11 @@ async function pedir(c: Credenciales): Promise<TokenNuevo> {
   const data = await res.json().catch(() => ({}))
   if (!res.ok || !data.access_token) {
     const detalle = data.error_description ?? data.error ?? data.message ?? ''
-    const mensaje = `SUNAT no entregó el token (código ${res.status}${detalle ? `: ${detalle}` : ''}). Revisa las credenciales en Netlify.`
+    const causa = `SUNAT no entregó el token (código ${res.status}${detalle ? `: ${detalle}` : ''}).`
+    // 401 = rechazó el id o la clave de API. Con un usuario inventado responde
+    // 400, así que aquí el usuario no corre riesgo y se puede reintentar.
+    if (res.status === 401) throw new Error(`${causa} Revisa SUNAT_CLIENT_ID y SUNAT_CLIENT_SECRET en Netlify.`)
+    const mensaje = `${causa} Revisa las credenciales en Netlify.`
     if (res.status >= 400 && res.status < 500) rechazo = { hasta: Date.now() + ESPERA_TRAS_RECHAZO, mensaje }
     throw new Error(mensaje)
   }
@@ -61,7 +75,10 @@ async function pedir(c: Credenciales): Promise<TokenNuevo> {
 export async function pedirTokenSunat(): Promise<TokenNuevo> {
   const c = credenciales()
   if (!c) throw new Error(`Falta en Netlify: ${variablesFaltantes().join(', ')}.`)
-  if (rechazo && Date.now() < rechazo.hasta) throw new Error(rechazo.mensaje)
+  if (rechazo && Date.now() < rechazo.hasta) {
+    const minutos = Math.ceil((rechazo.hasta - Date.now()) / 60_000)
+    throw new Error(`${rechazo.mensaje} No se volvió a intentar para no bloquear al usuario SOL: espera ${minutos} min.`)
+  }
   enCurso ??= pedir(c).finally(() => { enCurso = null })
   return enCurso
 }

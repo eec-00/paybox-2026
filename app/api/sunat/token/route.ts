@@ -2,7 +2,7 @@ import { exigirPersonal } from '@/lib/supabase/permisos'
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { clearSunatTokenCache } from '@/lib/sunat/client'
-import { variablesFaltantes } from '@/lib/sunat/tokenAutomatico'
+import { marcaClaveApi, variablesFaltantes } from '@/lib/sunat/tokenAutomatico'
 
 const SINGLETON_ID = '00000000-0000-0000-0000-000000000001'
 
@@ -42,6 +42,7 @@ export async function GET() {
   if (denegado) return denegado
 
   const faltan = variablesFaltantes()
+  const marcaClave = marcaClaveApi()
   const automatico = faltan.length === 0
   try {
     const supabase = createAdminClient()
@@ -51,7 +52,7 @@ export async function GET() {
       .eq('id', SINGLETON_ID)
       .single()
 
-    if (!data) return NextResponse.json({ active: false, automatico, faltan })
+    if (!data) return NextResponse.json({ active: false, automatico, faltan, marcaClave })
 
     const expiresAt = new Date(data.expires_at).getTime()
     const active = Date.now() < expiresAt
@@ -60,11 +61,12 @@ export async function GET() {
       active,
       automatico,
       faltan,
+      marcaClave,
       expires_at: data.expires_at,
       updated_at: data.updated_at,
       minutes_left: Math.max(0, Math.floor((expiresAt - Date.now()) / 60000)),
     })
   } catch {
-    return NextResponse.json({ active: false, automatico, faltan })
+    return NextResponse.json({ active: false, automatico, faltan, marcaClave })
   }
 }
