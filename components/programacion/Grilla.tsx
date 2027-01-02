@@ -11,6 +11,7 @@ import { escribirCopiado, leerPegado } from '@/lib/servicios/programacionExcel'
 import type { Cambio } from '@/lib/servicios/useProgramacion'
 import { ANCHO_NUMERO, COLUMNAS, esEditable, FIJAS, izquierdaDe, textoDe, type ColumnaId } from './columnas'
 import { EditorCelda } from './EditorCelda'
+import { BarraArriba, ControlZoom, useZoom } from './ZoomYBarra'
 
 interface Celda { fila: number; col: number }
 /** `ancla` se queda donde empezó la selección; `foco` es la otra esquina. */
@@ -46,6 +47,8 @@ export function Grilla({ filas, colores, opciones, detalleOpcion, hoy, puedeEdit
   const [editor, setEditor] = useState<{ id: number; campo: Campo; texto: string; reemplaza: boolean; celda: DOMRect; scroll: string } | null>(null)
   const caja = useRef<HTMLDivElement>(null)
   const arrastrando = useRef(false)
+  const { zoom, cambiar: cambiarZoom } = useZoom(caja)
+  const escala = zoom / 100
   // En el celular, tres columnas fijas taparían casi toda la pantalla
   const [fijas] = useState(() => (window.innerWidth < 768 ? 0 : FIJAS))
 
@@ -76,13 +79,15 @@ export function Grilla({ filas, colores, opciones, detalleOpcion, hoy, puedeEdit
     const r = td.getBoundingClientRect()
     const v = c.getBoundingClientRect()
     const cabecera = c.querySelector('thead')?.getBoundingClientRect().height ?? 0
-    const fijo = s.foco.col < fijas ? 0 : izquierdaDe(fijas)
+    const fijo = s.foco.col < fijas ? 0 : izquierdaDe(fijas) * escala
     if (r.top < v.top + cabecera) c.scrollTop -= v.top + cabecera - r.top
     else if (r.bottom > v.top + c.clientHeight) c.scrollTop += r.bottom - (v.top + c.clientHeight)
     if (s.foco.col >= fijas) {
       if (r.left < v.left + fijo) c.scrollLeft -= v.left + fijo - r.left
       else if (r.right > v.left + c.clientWidth) c.scrollLeft += r.right - (v.left + c.clientWidth)
     }
+    // Solo al mover la selección: cambiar el zoom no salta de vuelta a ella
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s, fijas])
 
   const elegir = (c: Celda, extender = false) => setSel((p) => (extender && p ? { ancla: p.ancla, foco: c } : { ancla: c, foco: c }))
@@ -213,80 +218,87 @@ export function Grilla({ filas, colores, opciones, detalleOpcion, hoy, puedeEdit
   const abrirMenu = useCallback((fila: FilaProgramacion, x: number, y: number) => menuRef.current({ fila, x, y }), [])
 
   return (
-    <div
-      ref={caja}
-      tabIndex={0}
-      role="grid"
-      aria-label="Programación semanal"
-      aria-rowcount={filas.length}
-      aria-multiselectable
-      onKeyDown={onKeyDown}
-      onCopy={onCopy}
-      onCut={onCopy}
-      onPaste={onPaste}
-      onMouseDown={onMouseDown}
-      onMouseOver={(e) => { if (arrastrando.current && e.buttons === 1) { const c = celdaDe(e); if (c) elegir(c, true) } }}
-      onDoubleClick={(e) => { const c = celdaDe(e); if (c && !(e.target as HTMLElement).closest('a')) abrirEditor(c) }}
-      onScroll={alDesplazar}
-      className="relative max-h-[calc(100dvh-13rem)] min-h-64 overflow-auto rounded-lg border bg-white text-xs text-black outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <table className="border-separate border-spacing-0 select-none" style={{ tableLayout: 'fixed', width: izquierdaDe(COLUMNAS.length) }}>
-        <colgroup>
-          <col style={{ width: ANCHO_NUMERO }} />
-          {COLUMNAS.map((c) => <col key={c.id} style={{ width: c.ancho }} />)}
-        </colgroup>
-        <thead>
-          <tr>
-            <th className="sticky left-0 top-0 z-30 border-b border-r border-black/20 bg-[#e8eaed]" aria-label="Acciones de la fila" />
-            {COLUMNAS.map((c, i) => (
-              <th
-                key={c.id}
-                scope="col"
-                className={cn('sticky top-0 h-9 border-b border-r border-black/20 bg-[#5f6368] px-1.5 text-2xs font-bold leading-tight text-white', i < fijas ? 'z-30' : 'z-20', i === 0 && 'bg-[#fff2cc] text-black')}
-                style={i < fijas ? { left: izquierdaDe(i) } : undefined}
-              >
-                {c.titulo}
-              </th>
+    <div className="space-y-1">
+      <div className="flex items-center gap-3">
+        <BarraArriba caja={caja} />
+        <ControlZoom zoom={zoom} onCambiar={cambiarZoom} />
+      </div>
+      <div
+        ref={caja}
+        tabIndex={0}
+        role="grid"
+        aria-label="Programación semanal"
+        aria-rowcount={filas.length}
+        aria-multiselectable
+        onKeyDown={onKeyDown}
+        onCopy={onCopy}
+        onCut={onCopy}
+        onPaste={onPaste}
+        onMouseDown={onMouseDown}
+        onMouseOver={(e) => { if (arrastrando.current && e.buttons === 1) { const c = celdaDe(e); if (c) elegir(c, true) } }}
+        onDoubleClick={(e) => { const c = celdaDe(e); if (c && !(e.target as HTMLElement).closest('a')) abrirEditor(c) }}
+        onScroll={alDesplazar}
+        className="sin-barra-abajo relative max-h-[calc(100dvh-13rem)] min-h-64 overflow-auto rounded-lg border bg-white text-xs text-black outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <table className="border-separate border-spacing-0 select-none" style={{ tableLayout: 'fixed', width: izquierdaDe(COLUMNAS.length), zoom: escala }}>
+          <colgroup>
+            <col style={{ width: ANCHO_NUMERO }} />
+            {COLUMNAS.map((c) => <col key={c.id} style={{ width: c.ancho }} />)}
+          </colgroup>
+          <thead>
+            <tr>
+              <th className="sticky left-0 top-0 z-30 border-b border-r border-black/20 bg-[#e8eaed]" aria-label="Acciones de la fila" />
+              {COLUMNAS.map((c, i) => (
+                <th
+                  key={c.id}
+                  scope="col"
+                  className={cn('sticky top-0 h-9 border-b border-r border-black/20 bg-[#5f6368] px-1.5 text-2xs font-bold leading-tight text-white', i < fijas ? 'z-30' : 'z-20', i === 0 && 'bg-[#fff2cc] text-black')}
+                  style={i < fijas ? { left: izquierdaDe(i) } : undefined}
+                >
+                  {c.titulo}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {filas.map((f, i) => (
+              <FilaGrilla
+                key={f.id}
+                f={f}
+                i={i}
+                separador={i === 0 || filas[i - 1].fecha !== f.fecha ? `${nombreDia(f.fecha)}${f.fecha === hoy ? ' · hoy' : ''}` : null}
+                color={(f.cliente && colores?.get(f.cliente)) || null}
+                c1={rango && i >= rango.f1 && i <= rango.f2 ? rango.c1 : -1}
+                c2={rango && i >= rango.f1 && i <= rango.f2 ? rango.c2 : -1}
+                fijas={fijas}
+                activa={s?.ancla.fila === i ? s.ancla.col : -1}
+                puedeEditar={puedeEditar}
+                validas={opcionesSet}
+                onMenu={abrirMenu}
+              />
             ))}
-          </tr>
-        </thead>
-        <tbody>
-          {filas.map((f, i) => (
-            <FilaGrilla
-              key={f.id}
-              f={f}
-              i={i}
-              separador={i === 0 || filas[i - 1].fecha !== f.fecha ? `${nombreDia(f.fecha)}${f.fecha === hoy ? ' · hoy' : ''}` : null}
-              color={(f.cliente && colores?.get(f.cliente)) || null}
-              c1={rango && i >= rango.f1 && i <= rango.f2 ? rango.c1 : -1}
-              c2={rango && i >= rango.f1 && i <= rango.f2 ? rango.c2 : -1}
-              fijas={fijas}
-              activa={s?.ancla.fila === i ? s.ancla.col : -1}
-              puedeEditar={puedeEditar}
-              validas={opcionesSet}
-              onMenu={abrirMenu}
-            />
-          ))}
-        </tbody>
-      </table>
-      {editor && (
-        <EditorCelda
-          key={`${editor.id}-${editor.campo}`}
-          inicial={editor.texto}
-          reemplaza={editor.reemplaza}
-          celda={editor.celda}
-          etiqueta={COLUMNAS.find((c) => c.id === editor.campo)!.titulo}
-          opciones={opciones[editor.campo] ?? null}
-          detalle={(o) => detalleOpcion(editor.campo, o)}
-          onCancelar={() => cerrarEditor(true)}
-          onGuardar={(valor, m) => {
-            onEditar([{ id: editor.id, campos: { [editor.campo]: valor } }])
-            // Si salió haciendo clic en otro lado, no se le quita el foco a ese lugar
-            cerrarEditor(m !== null || !document.activeElement || document.activeElement === document.body)
-            if (m) mover(m === 'abajo' ? 1 : m === 'arriba' ? -1 : 0, m === 'derecha' ? 1 : m === 'izquierda' ? -1 : 0)
-          }}
-        />
-      )}
+          </tbody>
+        </table>
+        {editor && (
+          <EditorCelda
+            key={`${editor.id}-${editor.campo}`}
+            inicial={editor.texto}
+            reemplaza={editor.reemplaza}
+            celda={editor.celda}
+            escala={escala}
+            etiqueta={COLUMNAS.find((c) => c.id === editor.campo)!.titulo}
+            opciones={opciones[editor.campo] ?? null}
+            detalle={(o) => detalleOpcion(editor.campo, o)}
+            onCancelar={() => cerrarEditor(true)}
+            onGuardar={(valor, m) => {
+              onEditar([{ id: editor.id, campos: { [editor.campo]: valor } }])
+              // Si salió haciendo clic en otro lado, no se le quita el foco a ese lugar
+              cerrarEditor(m !== null || !document.activeElement || document.activeElement === document.body)
+              if (m) mover(m === 'abajo' ? 1 : m === 'arriba' ? -1 : 0, m === 'derecha' ? 1 : m === 'izquierda' ? -1 : 0)
+            }}
+          />
+        )}
+      </div>
     </div>
   )
 }
@@ -329,7 +341,8 @@ const FilaGrilla = memo(function FilaGrilla({ f, i, separador, color, c1, c2, fi
               tabIndex={-1}
               aria-label={`Acciones de la fila ${i + 1}, ${f.placa ?? 'sin placa'}`}
               onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); onMenu(f, r.left, r.bottom) }}
-              className="flex h-6 w-full items-center justify-center gap-0.5 hover:bg-black/10"
+              // 1 px menos que la fila (su borde): si no, las filas crecen al aparecer el botón
+              className="flex h-[23px] w-full items-center justify-center gap-0.5 hover:bg-black/10"
             >
               {i + 1}<MoreVertical className="size-3 opacity-40 group-hover:opacity-100" />
             </button>

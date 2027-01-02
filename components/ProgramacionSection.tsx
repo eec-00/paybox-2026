@@ -119,7 +119,9 @@ export function ProgramacionSection() {
     // Se mueve solo la tabla, no la página
     const fila = document.getElementById(`dia-${hoy}`)
     const tabla = fila?.closest<HTMLElement>('[role="grid"]')
-    if (fila && tabla) tabla.scrollTop = fila.offsetTop - (tabla.querySelector('thead')?.offsetHeight ?? 0)
+    // Medido en pantalla, porque la tabla puede estar con zoom
+    const cabecera = tabla?.querySelector('th')?.getBoundingClientRect()
+    if (fila && tabla && cabecera) tabla.scrollTop += fila.getBoundingClientRect().top - cabecera.bottom
   }, [cargada, lunes, hoy])
 
   const hacer = async (tarea: () => Promise<unknown>) => {
@@ -317,7 +319,7 @@ export function ProgramacionSection() {
               ) : <p className="rounded-lg border bg-card p-10 text-center text-sm text-muted-foreground">Ninguna fila coincide con lo que buscas.</p>)}
               {filas.length > 0 && puedeEditar && (
                 <p className="hidden text-xs text-muted-foreground md:block">
-                  Se usa como la hoja: escribe encima de una celda, muévete con las flechas, copia y pega (también desde Google Sheets), Ctrl+D copia la de arriba y Ctrl+Z deshace.
+                  Se usa como la hoja: escribe encima de una celda, muévete con las flechas, copia y pega (también desde Google Sheets), Ctrl+D copia la de arriba, Ctrl+Z deshace y Ctrl + rueda del mouse acerca o aleja.
                 </p>
               )}
             </>

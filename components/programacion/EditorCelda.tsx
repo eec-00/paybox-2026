@@ -15,6 +15,8 @@ interface Props {
   opciones: string[] | null
   detalle?: (opcion: string) => string | null
   celda: DOMRect
+  /** Zoom de la tabla (1 = 100%) */
+  escala: number
   etiqueta: string
   /** `mover`: hacia dónde va la selección después de guardar */
   onGuardar: (valor: string, mover: 'abajo' | 'arriba' | 'derecha' | 'izquierda' | null) => void
@@ -22,7 +24,7 @@ interface Props {
 }
 
 /** Editor sobre la celda. Con lista, escribir filtra y Enter toma la resaltada. */
-export function EditorCelda({ inicial, reemplaza, opciones, detalle, celda, etiqueta, onGuardar, onCancelar }: Props) {
+export function EditorCelda({ inicial, reemplaza, opciones, detalle, celda, escala, etiqueta, onGuardar, onCancelar }: Props) {
   const [texto, setTexto] = useState(inicial)
   const [tocado, setTocado] = useState(reemplaza)
   const [resaltada, setResaltada] = useState(-1)
@@ -81,7 +83,8 @@ export function EditorCelda({ inicial, reemplaza, opciones, detalle, celda, etiq
         // Al salir haciendo clic en otra celda se guarda lo escrito, sin elegir por la persona
         onBlur={() => guardar(texto, null)}
         className="w-full border-2 border-ring bg-white px-1.5 text-black shadow-lg outline-none"
-        style={{ height: celda.height + 2 }}
+        // Alejado, la celda es muy baja: el editor se queda en un tamaño que se lee
+        style={{ height: Math.max(celda.height + 2, 26), fontSize: 12 * Math.max(escala, 1) }}
       />
       {opciones && filtradas.length > 0 && (
         <ul

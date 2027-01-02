@@ -13,7 +13,7 @@ export interface Columna {
 
 export const COLUMNAS: Columna[] = [
   { id: 'codigo', titulo: 'NRO DE COTIZACION', ancho: 92 },
-  { id: 'fecha', titulo: 'FECHA', ancho: 84 },
+  { id: 'fecha', titulo: 'FECHA', ancho: 94 },
   { id: 'placa', titulo: 'PLACA CAMIÓN', ancho: 84, lista: true },
   { id: 'placa_carreta', titulo: 'PLACA CARRETA', ancho: 96, lista: true },
   { id: 'cliente', titulo: 'CLIENTE', ancho: 190, lista: true },
