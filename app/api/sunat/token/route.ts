@@ -1,6 +1,8 @@
 import { exigirPersonal } from '@/lib/supabase/permisos'
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { clearSunatTokenCache } from '@/lib/sunat/client'
+import { hayTokenAutomatico } from '@/lib/sunat/tokenAutomatico'
 
 const SINGLETON_ID = '00000000-0000-0000-0000-000000000001'
 
@@ -27,6 +29,7 @@ export async function POST(req: NextRequest) {
     })
 
     if (error) throw error
+    clearSunatTokenCache()
 
     return NextResponse.json({ ok: true, expires_at: expiresAt.toISOString() })
   } catch (error: any) {
@@ -38,6 +41,7 @@ export async function GET() {
   const denegado = await exigirPersonal()
   if (denegado) return denegado
 
+  const automatico = hayTokenAutomatico()
   try {
     const supabase = createAdminClient()
     const { data } = await supabase
@@ -46,18 +50,19 @@ export async function GET() {
       .eq('id', SINGLETON_ID)
       .single()
 
-    if (!data) return NextResponse.json({ active: false })
+    if (!data) return NextResponse.json({ active: false, automatico })
 
     const expiresAt = new Date(data.expires_at).getTime()
     const active = Date.now() < expiresAt
 
     return NextResponse.json({
       active,
+      automatico,
       expires_at: data.expires_at,
       updated_at: data.updated_at,
       minutes_left: Math.max(0, Math.floor((expiresAt - Date.now()) / 60000)),
     })
   } catch {
-    return NextResponse.json({ active: false })
+    return NextResponse.json({ active: false, automatico })
   }
 }

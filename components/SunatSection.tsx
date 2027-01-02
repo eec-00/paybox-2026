@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { toast } from 'sonner'
 import { hoyLima } from '@/lib/fechas'
 
-interface TokenStatus { active: boolean; minutes_left?: number; updated_at?: string }
+interface TokenStatus { active: boolean; automatico?: boolean; minutes_left?: number; updated_at?: string }
 interface QueryResult { ok: boolean; status: number; data: unknown }
 interface GreDetalle {
   serie: string; fecEmision: string; fecTraslado: string; motivo: string
@@ -28,6 +28,8 @@ const today = hoyLima
 export function SunatSection() {
   const [tokenStatus, setTokenStatus] = useState<TokenStatus | null>(null)
   const [tokenInput, setTokenInput] = useState('')
+  const [probando, setProbando] = useState(false)
+  const [prueba, setPrueba] = useState<{ paso: string; ok: boolean; detalle: string }[] | null>(null)
   const [savingToken, setSavingToken] = useState(false)
 
   const [fechaInicio, setFechaInicio] = useState(today())
@@ -71,6 +73,21 @@ export function SunatSection() {
       }
     } finally {
       setSavingToken(false)
+    }
+  }
+
+  async function probarConexion() {
+    setProbando(true)
+    setPrueba(null)
+    try {
+      const res = await fetch('/api/sunat/probar', { method: 'POST' })
+      const data = await res.json()
+      setPrueba(data.pasos ?? [{ paso: 'Prueba', ok: false, detalle: data.error ?? 'no se pudo hacer' }])
+      fetchTokenStatus()
+    } catch {
+      setPrueba([{ paso: 'Prueba', ok: false, detalle: 'no se pudo hacer, intenta de nuevo' }])
+    } finally {
+      setProbando(false)
     }
   }
 
@@ -323,46 +340,58 @@ export function SunatSection() {
       <PageHeader icon={FileText} title="SUNAT · GRE" description="Consulta de Guías de Remisión Electrónica emitidas" />
 
       {/* Token */}
-      <Card className={tokenStatus?.active === false ? 'border-destructive' : ''}>
+      <Card className={tokenStatus && !tokenStatus.active && !tokenStatus.automatico ? 'border-destructive' : ''}>
         <CardHeader className="pb-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Key className="h-5 w-5 text-primary" />
-              <CardTitle className="text-base">Bearer Token</CardTitle>
+              <CardTitle className="text-base">Conexión con SUNAT</CardTitle>
             </div>
             <TokenBadge status={tokenStatus} />
           </div>
           <CardDescription>
-            En SUNAT SOL → Consulta GRE → DevTools (F12) → pestaña Network → click cualquier request → copia el valor del header <code className="text-xs bg-muted px-1 rounded">Authorization</code> (empieza con eyJ...).
+            {tokenStatus?.automatico
+              ? 'PayBox entra a SUNAT con las credenciales de la empresa y renueva el token solo. No hay que pegar nada.'
+              : 'Para que PayBox saque el token solo, faltan las credenciales de la empresa en Netlify: SUNAT_CLIENT_ID, SUNAT_CLIENT_SECRET, SUNAT_SOL_USER y SUNAT_SOL_PASSWORD.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          {tokenStatus && (
-            <div className="grid grid-cols-2 gap-3 text-sm">
-              <div>
-                <p className="text-muted-foreground">Estado</p>
-                <p className="font-medium">{tokenStatus.active ? 'Activo' : 'Expirado / no configurado'}</p>
-              </div>
-              {tokenStatus.active && (
-                <div>
-                  <p className="text-muted-foreground">Expira en</p>
-                  <p className="font-medium">{tokenStatus.minutes_left} min</p>
-                </div>
+          {tokenStatus?.automatico && (
+            <div className="space-y-2">
+              <Button onClick={probarConexion} disabled={probando} size="sm" variant="outline">
+                {probando ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Probando...</> : 'Probar conexión'}
+              </Button>
+              {prueba && (
+                <ul className="space-y-1 text-sm" aria-live="polite">
+                  {prueba.map((p) => (
+                    <li key={p.paso} className="flex items-start gap-2">
+                      {p.ok ? <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0 text-success-ink" /> : <XCircle className="h-4 w-4 mt-0.5 shrink-0 text-destructive" />}
+                      <span>{p.paso}: {p.detalle}</span>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
           )}
-          <div className="space-y-2">
-            <Label>Pegar nuevo token</Label>
-            <Textarea
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-              placeholder="eyJraWQiOiJh... (o Bearer eyJ...)"
-              className="font-mono text-xs h-20 resize-none"
-            />
-          </div>
-          <Button onClick={saveToken} disabled={savingToken} size="sm">
-            {savingToken ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Guardando...</> : 'Guardar token'}
-          </Button>
+          <details>
+            <summary className="cursor-pointer text-sm text-muted-foreground">Pegar un token a mano</summary>
+            <div className="space-y-2 pt-3">
+              <p className="text-sm text-muted-foreground">
+                En SUNAT SOL → Consulta GRE → DevTools (F12) → pestaña Network → click cualquier request → copia el valor del header <code className="text-xs bg-muted px-1 rounded">Authorization</code> (empieza con eyJ...).
+              </p>
+              <Label htmlFor="sunat-token">Token</Label>
+              <Textarea
+                id="sunat-token"
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+                placeholder="eyJraWQiOiJh... (o Bearer eyJ...)"
+                className="font-mono text-xs h-20 resize-none"
+              />
+              <Button onClick={saveToken} disabled={savingToken} size="sm">
+                {savingToken ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Guardando...</> : 'Guardar token'}
+              </Button>
+            </div>
+          </details>
         </CardContent>
       </Card>
 
@@ -397,7 +426,7 @@ export function SunatSection() {
               <Label>Fecha fin</Label>
               <Input type="date" value={fechaFin} onChange={(e) => setFechaFin(e.target.value)} className="w-40" />
             </div>
-            <Button onClick={() => consultar(0)} disabled={loading || !tokenStatus?.active} size="sm">
+            <Button onClick={() => consultar(0)} disabled={loading || !(tokenStatus?.active || tokenStatus?.automatico)} size="sm">
               {loading ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Consultando...</> : <><Search className="h-4 w-4 mr-2" />Consultar</>}
             </Button>
           </div>
@@ -491,5 +520,6 @@ function TokenBadge({ status }: { status: TokenStatus | null }) {
   if (!status) return <Badge variant="outline">Cargando...</Badge>
   if (status.active)
     return <Badge className="bg-success-soft text-success-ink border-success/30"><CheckCircle2 className="h-3 w-3 mr-1" />{status.minutes_left} min restantes</Badge>
+  if (status.automatico) return <Badge variant="outline">Automático</Badge>
   return <Badge variant="destructive"><XCircle className="h-3 w-3 mr-1" />Expirado</Badge>
 }

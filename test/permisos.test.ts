@@ -36,7 +36,7 @@ beforeEach(() => {
 })
 
 it('encuentra las rutas', () => {
-  expect(RUTAS.length).toBe(29)
+  expect(RUTAS.length).toBe(30)
 })
 
 describe.each(RUTAS.map(r => [relative(RAIZ, r).replaceAll('\\', '/'), r]))('%s', (_, archivo) => {
