@@ -209,6 +209,31 @@
   scrollbar-color: var(--border) transparent;
 }
 
+/* ── Programación semanal: barra horizontal arriba de la tabla ───────── */
+.barra-arriba,
+.sin-barra-abajo {
+  /* Con estos en «thin», el navegador ignora ::-webkit-scrollbar */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+.barra-arriba::-webkit-scrollbar {
+  height: 12px;
+}
+.barra-arriba::-webkit-scrollbar-track {
+  background: var(--muted);
+  border-radius: 999px;
+}
+.barra-arriba::-webkit-scrollbar-thumb,
+.sin-barra-abajo::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 55%, transparent);
+}
+.sin-barra-abajo::-webkit-scrollbar {
+  width: 10px;
+}
+.sin-barra-abajo::-webkit-scrollbar:horizontal {
+  display: none;
+}
+
 /* ── Scrollbar dentro del sidebar (fondo oscuro) ─────────────────────── */
 .sidebar-scrollbar::-webkit-scrollbar {
   width: 4px;
