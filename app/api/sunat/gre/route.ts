@@ -1,6 +1,6 @@
 import { exigirPersonal } from '@/lib/supabase/permisos'
 import { NextRequest, NextResponse } from 'next/server'
-import { getSunatToken, sunatFetch } from '@/lib/sunat/client'
+import { getSunatToken, parametrosLista, sunatFetch } from '@/lib/sunat/client'
 
 // GET /api/sunat/gre?test=1 — test OAuth connection
 // GET /api/sunat/gre?fechaInicio=YYYY-MM-DD&fechaFin=YYYY-MM-DD&numRegistros=0 — query by date range
@@ -40,23 +40,9 @@ export async function GET(req: NextRequest) {
   try {
     // codCpe: 31=Transportista, 09=Remitente, 32=Eventos
     const codCpe = tipoGre === 'TRANSPORTISTA' ? '31' : tipoGre === 'REMITENTE' ? '09' : '32'
-    const page = String(Math.floor(parseInt(numRegistros) / 100) + 1)
+    const page = Math.floor(parseInt(numRegistros) / 100) + 1
 
-    const params = new URLSearchParams({
-      numRucEmisor: process.env.SUNAT_RUC!,
-      numRucReceptor: '',
-      codCpe,
-      numSerie: '',
-      numCpe: '',
-      fecEmisionIni: fechaInicio,
-      fecEmisionFin: fechaFin,
-      codEstado: '',
-      codSubEstado: '',
-      rangoHoras: '',
-      page,
-      per_page: '100',
-      tipBusqueda: '2',
-    })
+    const params = parametrosLista(codCpe, fechaInicio, fechaFin, page)
 
     const res = await sunatFetch(`/v1/contribuyente/gre/comprobantes?${params}`)
 

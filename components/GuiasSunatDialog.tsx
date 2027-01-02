@@ -29,7 +29,7 @@ interface Props {
 const MAX_DIAS = 31
 const diaMes = (f: string) => f.slice(0, 10).split('-').reverse().slice(0, 2).join('/')
 
-async function leerToken(): Promise<{ active: boolean; automatico: boolean }> {
+async function leerToken(): Promise<{ active: boolean }> {
   const res = await fetch('/api/sunat/token')
   if (!res.ok) throw new Error('No se pudo revisar el token')
   return res.json()
@@ -49,9 +49,8 @@ export function GuiasSunatDialog({ tasks, guiasMap, historico, onClose, onSaved 
   useEffect(() => { abierto.current = true; return () => { abierto.current = false } }, [])
 
   // Al volver de la pestaña de SUNAT se revisa de nuevo solo
-  const { data: token, mutate: revisarToken } = useSWR('sunat-token', leerToken, { revalidateOnFocus: true })
+  const { data: token, mutate: revisarToken } = useSWR('sunat-token', leerToken, { revalidateOnFocus: true, refreshInterval: 15_000 })
 
-  const conectado = !!token && (token.active || token.automatico)
   const minimo = historico ? undefined : sumarDias(hoyLima(), -DIAS_RECIENTES)
   const errorFechas = !desde || !hasta || desde > hasta ? 'Revisa las fechas.'
     : sumarDias(desde, MAX_DIAS - 1) < hasta ? `Busca hasta ${MAX_DIAS} días a la vez.`
@@ -166,14 +165,14 @@ export function GuiasSunatDialog({ tasks, guiasMap, historico, onClose, onSaved 
             <input type="date" value={hasta} min={desde} max={hoyLima()} disabled={ocupado} onChange={(e) => setHasta(e.target.value)}
               className="block h-9 text-sm border rounded-md px-2 bg-background text-foreground" />
           </label>
-          <Button onClick={buscar} disabled={ocupado || !!errorFechas || !conectado} className="h-9 gap-1.5">
+          <Button onClick={buscar} disabled={ocupado || !!errorFechas || !token?.active} className="h-9 gap-1.5">
             {buscando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}Buscar
           </Button>
         </div>
         {errorFechas && <p className="text-xs text-destructive">{errorFechas}</p>}
-        {token && !conectado && (
+        {token && !token.active && (
           <p className="rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-sm text-warning-ink">
-            PayBox todavía no está conectado a SUNAT: faltan las credenciales de la empresa. El avance se ve en{' '}
+            PayBox no está conectado a SUNAT. Abre la Consulta GRE en SUNAT SOL con la extensión de PayBox y vuelve a esta ventana. Más ayuda en{' '}
             <a href="/sunat" target="_blank" rel="noopener" className="font-medium underline">SUNAT · GRE Transportistas</a>.
           </p>
         )}

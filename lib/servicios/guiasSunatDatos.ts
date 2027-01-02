@@ -1,5 +1,5 @@
-// Lee de SUNAT las guías de transportista de un rango de fechas. El servidor
-// pone el token y lo renueva solo (lib/sunat/client.ts).
+// Lee de SUNAT las guías de transportista de un rango de fechas. El token
+// lo manda la extensión de Chrome (tools/sunat-extension).
 
 import type { GreLeida } from './guiasSunat'
 
@@ -9,7 +9,7 @@ const POR_PAGINA = 100
 const MAX_PAGINAS = 30
 const A_LA_VEZ = 4
 
-export const TOKEN_VENCIDO = 'SUNAT no aceptó la conexión de PayBox. Revísala en SUNAT · GRE Transportistas.'
+export const TOKEN_VENCIDO = 'La conexión con SUNAT venció. Abre otra vez la Consulta GRE en SUNAT SOL y vuelve a buscar.'
 
 async function listar(desde: string, hasta: string): Promise<FilaGre[]> {
   const filas = new Map<string, FilaGre>()

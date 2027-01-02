@@ -13,15 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { toast } from 'sonner'
 import { hoyLima } from '@/lib/fechas'
 
-interface TokenStatus { active: boolean; automatico?: boolean; faltan?: string[]; marcaClave?: string | null; minutes_left?: number; updated_at?: string }
-// Lo que necesita la conexión automática (lib/sunat/tokenAutomatico.ts)
-const DATOS_CONEXION = [
-  ['SUNAT_RUC', 'RUC de la empresa'],
-  ['SUNAT_CLIENT_ID', 'Id de las credenciales de API SUNAT'],
-  ['SUNAT_CLIENT_SECRET', 'Clave de las credenciales de API SUNAT'],
-  ['SUNAT_SOL_USER', 'Usuario SOL'],
-  ['SUNAT_SOL_PASS', 'Clave SOL'],
-] as const
+interface TokenStatus { active: boolean; minutes_left?: number; updated_at?: string | null }
 interface QueryResult { ok: boolean; status: number; data: unknown }
 interface GreDetalle {
   serie: string; fecEmision: string; fecTraslado: string; motivo: string
@@ -36,11 +28,6 @@ const today = hoyLima
 export function SunatSection() {
   const [tokenStatus, setTokenStatus] = useState<TokenStatus | null>(null)
   const [tokenInput, setTokenInput] = useState('')
-  const [probando, setProbando] = useState(false)
-  const [horaPrueba, setHoraPrueba] = useState('')
-  const [clavePegada, setClavePegada] = useState('')
-  const [comparacion, setComparacion] = useState<boolean | null>(null)
-  const [prueba, setPrueba] = useState<{ paso: string; ok: boolean; detalle: string }[] | null>(null)
   const [savingToken, setSavingToken] = useState(false)
 
   const [fechaInicio, setFechaInicio] = useState(today())
@@ -61,7 +48,7 @@ export function SunatSection() {
 
   useEffect(() => {
     fetchTokenStatus()
-    const interval = setInterval(fetchTokenStatus, 60_000)
+    const interval = setInterval(fetchTokenStatus, 15_000)
     return () => clearInterval(interval)
   }, [fetchTokenStatus])
 
@@ -76,7 +63,7 @@ export function SunatSection() {
       })
       const data = await res.json()
       if (data.ok) {
-        toast.success('Token guardado — válido 55 minutos')
+        toast.success('SUNAT aceptó el token')
         setTokenInput('')
         fetchTokenStatus()
       } else {
@@ -85,30 +72,6 @@ export function SunatSection() {
     } finally {
       setSavingToken(false)
     }
-  }
-
-  async function probarConexion() {
-    setProbando(true)
-    setPrueba(null)
-    try {
-      const res = await fetch('/api/sunat/probar', { method: 'POST' })
-      const data = await res.json()
-      setPrueba(data.pasos ?? [{ paso: 'Prueba', ok: false, detalle: data.error ?? 'no se pudo hacer' }])
-      fetchTokenStatus()
-    } catch {
-      setPrueba([{ paso: 'Prueba', ok: false, detalle: 'no se pudo hacer, intenta de nuevo' }])
-    } finally {
-      setHoraPrueba(new Date().toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }))
-      setProbando(false)
-    }
-  }
-
-  // Se compara en el navegador: la clave pegada no sale de aquí
-  async function compararClave() {
-    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clavePegada.trim()))
-    const marca = [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 12)
-    setComparacion(marca === tokenStatus?.marcaClave)
-    setClavePegada('')
   }
 
   const rows: unknown[] = Array.isArray((resultado?.data as any)?.items)
@@ -360,7 +323,7 @@ export function SunatSection() {
       <PageHeader icon={FileText} title="SUNAT · GRE" description="Consulta de Guías de Remisión Electrónica emitidas" />
 
       {/* Token */}
-      <Card className={tokenStatus && !tokenStatus.active && !tokenStatus.automatico ? 'border-destructive' : ''}>
+      <Card className={tokenStatus?.active === false ? 'border-destructive' : ''}>
         <CardHeader className="pb-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -370,63 +333,16 @@ export function SunatSection() {
             <TokenBadge status={tokenStatus} />
           </div>
           <CardDescription>
-            {tokenStatus?.automatico
-              ? 'PayBox entra a SUNAT con las credenciales de la empresa y renueva el token solo. No hay que pegar nada.'
-              : tokenStatus && 'Para que PayBox saque el token solo, carga en Netlify los datos que faltan y vuelve a desplegar.'}
+            {tokenStatus?.active
+              ? 'PayBox ya puede consultar guías. No hay que pegar nada.'
+              : 'Abre la Consulta GRE en SUNAT SOL, en la computadora que tiene la extensión de PayBox. La conexión se hace sola en unos segundos.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          {!!tokenStatus?.faltan?.length && (
-            <ul className="space-y-1.5 text-sm">
-              {DATOS_CONEXION.map(([variable, que]) => {
-                const falta = tokenStatus.faltan!.includes(variable)
-                return (
-                  <li key={variable} className="flex flex-wrap items-center gap-x-2">
-                    {falta ? <XCircle className="h-4 w-4 shrink-0 text-destructive" /> : <CheckCircle2 className="h-4 w-4 shrink-0 text-success-ink" />}
-                    <code className="text-xs">{variable}</code>
-                    <span className="text-muted-foreground">{que}</span>
-                    <span className={falta ? 'font-medium text-destructive' : 'text-success-ink'}>{falta ? 'Falta' : 'Cargado'}</span>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-          {tokenStatus?.automatico && (
-            <div className="space-y-2">
-              <Button onClick={probarConexion} disabled={probando} size="sm" variant="outline">
-                {probando ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Probando...</> : 'Probar conexión'}
-              </Button>
-              {prueba && (
-                <ul className="space-y-1 text-sm" aria-live="polite">
-                  {prueba.map((p) => (
-                    <li key={p.paso} className="flex items-start gap-2">
-                      {p.ok ? <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0 text-success-ink" /> : <XCircle className="h-4 w-4 mt-0.5 shrink-0 text-destructive" />}
-                      <span>{p.paso}: {p.detalle}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {prueba && !probando && <p className="text-xs text-muted-foreground">Probado a las {horaPrueba}</p>}
-            </div>
-          )}
-          {tokenStatus?.marcaClave && (
-            <details>
-              <summary className="cursor-pointer text-sm text-muted-foreground">Comprobar la clave de API</summary>
-              <div className="space-y-2 pt-3">
-                <Label htmlFor="sunat-clave">Pega el client_secret que sale en SOL</Label>
-                <div className="flex flex-wrap gap-2">
-                  <Input id="sunat-clave" type="password" autoComplete="off" value={clavePegada} className="max-w-sm"
-                    onChange={(e) => { setClavePegada(e.target.value); setComparacion(null) }} />
-                  <Button onClick={compararClave} disabled={!clavePegada.trim()} variant="outline" size="sm" className="h-9">Comparar</Button>
-                </div>
-                <p className="text-xs text-muted-foreground">Dice si es la misma que usa PayBox ahora. No se envía ni se guarda.</p>
-                {comparacion !== null && (
-                  <p role="status" className={`text-sm ${comparacion ? 'text-success-ink' : 'text-destructive'}`}>
-                    {comparacion ? 'Es la misma clave que usa PayBox.' : 'No es la misma. Copia la de SOL a SUNAT_CLIENT_SECRET en Netlify y vuelve a desplegar.'}
-                  </p>
-                )}
-              </div>
-            </details>
+          {tokenStatus?.updated_at && (
+            <p className="text-sm text-muted-foreground">
+              Última conexión: {new Date(tokenStatus.updated_at).toLocaleString('es-PE', { timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short' })}
+            </p>
           )}
           <details>
             <summary className="cursor-pointer text-sm text-muted-foreground">Pegar un token a mano</summary>
@@ -481,7 +397,7 @@ export function SunatSection() {
               <Label>Fecha fin</Label>
               <Input type="date" value={fechaFin} onChange={(e) => setFechaFin(e.target.value)} className="w-40" />
             </div>
-            <Button onClick={() => consultar(0)} disabled={loading || !(tokenStatus?.active || tokenStatus?.automatico)} size="sm">
+            <Button onClick={() => consultar(0)} disabled={loading || !tokenStatus?.active} size="sm">
               {loading ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Consultando...</> : <><Search className="h-4 w-4 mr-2" />Consultar</>}
             </Button>
           </div>
@@ -575,6 +491,5 @@ function TokenBadge({ status }: { status: TokenStatus | null }) {
   if (!status) return <Badge variant="outline">Cargando...</Badge>
   if (status.active)
     return <Badge className="bg-success-soft text-success-ink border-success/30"><CheckCircle2 className="h-3 w-3 mr-1" />{status.minutes_left} min restantes</Badge>
-  if (status.automatico) return <Badge variant="outline">Automático</Badge>
-  return <Badge variant="destructive"><XCircle className="h-3 w-3 mr-1" />Expirado</Badge>
+  return <Badge variant="destructive"><XCircle className="h-3 w-3 mr-1" />Sin conexión</Badge>
 }

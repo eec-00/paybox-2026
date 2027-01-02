@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "PayBox · Conexión con SUNAT",
+  "description": "Conecta PayBox con la consulta de guías cuando entras a SUNAT SOL.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "116",
+  "permissions": ["webRequest", "storage"],
+  "host_permissions": ["https://*.sunat.gob.pe/*", "https://paybox.eemersonsac.com/*"],
+  "background": { "service_worker": "fondo.js" },
+  "action": { "default_popup": "ventana.html", "default_icon": "icono.png" },
+  "icons": { "128": "icono.png" }
+}
