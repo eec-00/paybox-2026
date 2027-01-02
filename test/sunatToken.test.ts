@@ -59,6 +59,14 @@ describe('sunatFetch', () => {
     await expect(sunatFetch('/a')).rejects.toThrow('clave incorrecta')
     expect(pedidosDeToken()).toHaveLength(1)
   })
+  it('401 (id o clave de API): cada intento es nuevo', async () => {
+    fila = null
+    responder = () => json({ error_description: 'cliente no autorizado' }, 401)
+    const { sunatFetch } = await import('@/lib/sunat/client')
+    await expect(sunatFetch('/a')).rejects.toThrow('SUNAT_CLIENT_SECRET')
+    await expect(sunatFetch('/a')).rejects.toThrow('SUNAT_CLIENT_SECRET')
+    expect(pedidosDeToken()).toHaveLength(2)
+  })
   it('sin credenciales sigue usando el pegado', async () => {
     vi.stubEnv('SUNAT_SOL_PASS', '')
     fila = guardado('pegado', 30)
@@ -75,7 +83,7 @@ describe('probar conexión', () => {
     vi.stubEnv('SUNAT_SOL_PASS', ' ')
     fila = null
     const { GET } = await import('@/app/api/sunat/token/route')
-    expect(await (await GET()).json()).toEqual({ active: false, automatico: false, faltan: ['SUNAT_SOL_USER', 'SUNAT_SOL_PASS'] })
+    expect(await (await GET()).json()).toEqual({ active: false, automatico: false, faltan: ['SUNAT_SOL_USER', 'SUNAT_SOL_PASS'], marcaClave: null })
   })
   it('si la lista no acepta el token, lo dice y no pisa el guardado', async () => {
     fila = guardado('pegado', 30)
